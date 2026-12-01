@@ -12,7 +12,6 @@ const { formatCurrency, formatDate } = require('../utils/format');
 const { createPagination } = require('../utils/pagination');
 const {
   applyInventoryDocumentApproval,
-  isInventoryTransaction,
   rejectInventoryDocument,
 } = require('../utils/inventory');
 
@@ -47,7 +46,9 @@ const createTransactionsRouter = (db) => {
           creator.full_name AS creator_name,
           reviewer.full_name AS reviewer_name,
           inventory.id AS inventory_document_id,
-          inventory.document_type AS inventory_document_type
+          inventory.approval_status AS inventory_approval_status,
+          inventory.document_type AS inventory_document_type,
+          inventory.party_name AS inventory_party_name
          FROM transactions t
          LEFT JOIN customers c ON c.id = t.customer_id
          LEFT JOIN users creator ON creator.id = t.created_by
@@ -65,6 +66,22 @@ const createTransactionsRouter = (db) => {
         const formattedAmount = amountHidden
           ? 'Bảo mật'
           : formatCurrency(transaction.amount);
+        const canEdit = canEditTransaction(req.currentUser, transaction);
+        const inventoryItems =
+          canEdit && transaction.inventory_document_id
+          ? db
+              .prepare(
+                `SELECT product_id, quantity, unit_price
+                 FROM inventory_document_items
+                 WHERE document_id = ? ORDER BY id`,
+              )
+              .all(transaction.inventory_document_id)
+              .map((item) => ({
+                productId: item.product_id,
+                quantity: item.quantity,
+                unitPrice: item.unit_price,
+              }))
+          : [];
 
         return {
           ...transaction,
@@ -81,6 +98,14 @@ const createTransactionsRouter = (db) => {
             paymentStatus: transaction.payment_status,
             approvalStatus: transaction.approval_status,
             customerId: transaction.customer_id,
+            ...(canEdit && transaction.inventory_document_id
+              ? {
+                  inventoryDocumentId: transaction.inventory_document_id,
+                  inventoryDocumentType: transaction.inventory_document_type,
+                  inventoryPartyName: transaction.inventory_party_name,
+                  inventoryItems,
+                }
+              : {}),
             customerName: transaction.customer_name || 'Không liên kết',
             creatorName: transaction.creator_name || 'Không rõ',
             reviewerName: transaction.reviewer_name || 'Chưa duyệt',
@@ -88,7 +113,8 @@ const createTransactionsRouter = (db) => {
             formattedAmount,
             formattedDate: formatDate(transaction.transaction_date),
           }),
-          canEdit: canEditTransaction(req.currentUser, transaction),
+          canEdit,
+          canDelete: canDeleteTransaction(req.currentUser, transaction),
         };
       });
 
@@ -105,6 +131,36 @@ const createTransactionsRouter = (db) => {
             )
             .all(req.currentUser.id, req.currentUser.id)
         : db.prepare('SELECT id, name FROM customers ORDER BY name COLLATE NOCASE').all();
+    const canCreateInventorySales = canCreateSales(req.currentUser);
+    const shouldLoadInventoryProducts =
+      canCreateInventorySales ||
+      transactions.some(
+        (transaction) => transaction.canEdit && transaction.inventory_document_id,
+      );
+    const productsForForms = shouldLoadInventoryProducts
+      ? db
+          .prepare(
+            `SELECT id, sku, name, unit, stock_quantity, cost_price, sale_price,
+              promotion_type, promotion_value, promotion_start_date,
+              promotion_end_date
+             FROM products WHERE is_active = 1
+             ORDER BY name COLLATE NOCASE`,
+          )
+          .all()
+          .map((product) => ({
+            id: product.id,
+            sku: product.sku,
+            name: product.name,
+            unit: product.unit,
+            stockQuantity: product.stock_quantity,
+            ...(canViewInventoryCosts ? { costPrice: product.cost_price } : {}),
+            salePrice: product.sale_price,
+            promotionType: product.promotion_type,
+            promotionValue: product.promotion_value,
+            promotionStartDate: product.promotion_start_date,
+            promotionEndDate: product.promotion_end_date,
+          }))
+      : [];
 
     res.render('transactions', {
       title: 'Thu - Chi',
@@ -119,11 +175,12 @@ const createTransactionsRouter = (db) => {
       transactionTypes: TRANSACTION_TYPES,
       paymentStatuses: PAYMENT_STATUSES,
       categoriesByType: TRANSACTION_CATEGORIES_BY_TYPE,
+      productsForForms,
+      canCreateInventorySales,
       approvalStatuses: APPROVAL_STATUSES,
       canApproveTransactions: req.currentUser.role === 'manager',
       canMarkTransactionsPaid:
         req.currentUser.isAdmin || req.currentUser.role === 'accountant',
-      canDeleteTransactions: req.currentUser.isAdmin,
       canViewInventoryCosts,
     });
   });
@@ -199,6 +256,20 @@ const createTransactionsRouter = (db) => {
   router.post('/', (req, res) => {
     const transaction = readTransaction(req.body, db, req.currentUser);
 
+    if (transaction.category === 'Bán hàng') {
+      if (!canCreateSales(req.currentUser)) {
+        throw createHttpError(
+          403,
+          'Bạn không có quyền tạo đơn bán hàng liên kết với kho.',
+        );
+      }
+
+      throw createHttpError(
+        400,
+        'Đơn bán hàng cần được tạo kèm mặt hàng trong biểu mẫu bán hàng.',
+      );
+    }
+
     db.prepare(
       `INSERT INTO transactions
         (type, amount, category, description, transaction_date, payment_status,
@@ -224,7 +295,8 @@ const createTransactionsRouter = (db) => {
     const existingTransaction = db
       .prepare(
         `SELECT t.approval_status, t.created_by,
-          inventory.id AS inventory_document_id
+          inventory.id AS inventory_document_id,
+          inventory.approval_status AS inventory_approval_status
          FROM transactions t
          LEFT JOIN inventory_documents inventory ON inventory.transaction_id = t.id
          WHERE t.id = ?`,
@@ -237,6 +309,13 @@ const createTransactionsRouter = (db) => {
 
     if (!canEditTransaction(req.currentUser, existingTransaction)) {
       throw createHttpError(403, 'Bạn không có quyền chỉnh sửa phiếu này.');
+    }
+
+    if (existingTransaction.inventory_document_id) {
+      throw createHttpError(
+        409,
+        'Vui lòng chỉnh sửa mặt hàng trong chứng từ kho liên kết.',
+      );
     }
 
     const transaction = readTransaction(req.body, db, req.currentUser);
@@ -364,19 +443,48 @@ const createTransactionsRouter = (db) => {
     },
   );
 
-  router.post('/:id/delete', requireRoles('admin'), (req, res) => {
+  router.post('/:id/delete', (req, res) => {
     const transactionId = parseRecordId(req.params.id);
+    const transaction = db
+      .prepare(
+        `SELECT approval_status, created_by,
+          EXISTS (
+            SELECT 1 FROM inventory_documents
+            WHERE transaction_id = transactions.id
+          ) AS has_inventory_document
+         FROM transactions WHERE id = ?`,
+      )
+      .get(transactionId);
 
-    if (isInventoryTransaction(db, transactionId)) {
+    if (!transaction) {
+      throw createHttpError(404, 'Không tìm thấy giao dịch cần xóa.');
+    }
+
+    if (!canDeleteTransaction(req.currentUser, transaction)) {
+      throw createHttpError(403, 'Bạn không có quyền xóa phiếu này.');
+    }
+
+    if (
+      transaction.has_inventory_document &&
+      transaction.approval_status === 'APPROVED'
+    ) {
       throw createHttpError(
         409,
-        'Không thể xóa phiếu thu chi được tạo từ chứng từ kho.',
+        'Không thể xóa phiếu thu chi đã duyệt được tạo từ chứng từ kho.',
       );
     }
 
-    const result = db
-      .prepare('DELETE FROM transactions WHERE id = ?')
-      .run(transactionId);
+    const result = db.transaction(() => {
+      if (transaction.has_inventory_document) {
+        db.prepare(
+          'DELETE FROM inventory_documents WHERE transaction_id = ?',
+        ).run(transactionId);
+      }
+
+      return db
+        .prepare('DELETE FROM transactions WHERE id = ?')
+        .run(transactionId);
+    })();
 
     if (result.changes === 0) {
       throw createHttpError(404, 'Không tìm thấy giao dịch cần xóa.');
@@ -587,10 +695,20 @@ const getApprovalLabel = (status) => {
 };
 
 const canEditTransaction = (user, transaction) =>
-  !transaction.inventory_document_id &&
+  transaction.approval_status === 'PENDING' &&
+  (!transaction.inventory_document_id ||
+    transaction.inventory_approval_status === 'PENDING') &&
   (user.isAdmin ||
-    transaction.created_by === user.id ||
-    (user.role === 'accountant' && transaction.approval_status === 'PENDING'));
+    user.role === 'accountant' ||
+    transaction.created_by === user.id);
+
+const canCreateSales = (user) =>
+  user.isAdmin || user.role === 'accountant' || user.role === 'sale';
+
+const canDeleteTransaction = (user, transaction) =>
+  user.isAdmin ||
+  (transaction.approval_status !== 'APPROVED' &&
+    (user.role === 'accountant' || transaction.created_by === user.id));
 
 const getMissingOrReviewedError = (db, transactionId) => {
   const transaction = db

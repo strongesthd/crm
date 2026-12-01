@@ -5,6 +5,26 @@
     maximumFractionDigits: 0,
   });
 
+  const getEffectiveSalePrice = (product, date) => {
+    const promotionIsActive =
+      product.promotionType &&
+      (!product.promotionStartDate || date >= product.promotionStartDate) &&
+      (!product.promotionEndDate || date <= product.promotionEndDate);
+
+    if (!promotionIsActive) {
+      return Number(product.salePrice);
+    }
+
+    const salePrice = Number(product.salePrice);
+    const promotionValue = Number(product.promotionValue);
+    const discount =
+      product.promotionType === 'percent'
+        ? Math.round((salePrice * promotionValue) / 100)
+        : Math.min(salePrice, promotionValue);
+
+    return salePrice - discount;
+  };
+
   const refreshIcons = () => {
     if (window.lucide) {
       window.lucide.createIcons();
@@ -179,12 +199,32 @@
     const modalTitle = document.getElementById('transaction-modal-title');
     const typeInput = document.getElementById('transaction-type');
     const amountInput = document.getElementById('transaction-amount');
+    const amountLabel = document.getElementById('transaction-amount-label');
     const categoryInput = document.getElementById('transaction-category');
     const dateInput = document.getElementById('transaction-date');
+    const documentTypeInput = document.getElementById(
+      'transaction-document-type',
+    );
+    const documentDateInput = document.getElementById(
+      'transaction-document-date',
+    );
+    const salesContainer = document.getElementById(
+      'transaction-sales-container',
+    );
+    const salesLines = document.getElementById('transaction-sales-lines');
+    const salesLineTemplate = document.getElementById(
+      'transaction-sales-line-template',
+    );
+    const salesTitle = document.getElementById('transaction-sales-title');
+    const salesHelp = document.getElementById('transaction-sales-help');
     const paymentStatusInput = document.getElementById(
       'transaction-payment-status',
     );
     const customerInput = document.getElementById('transaction-customer');
+    const partyContainer = document.getElementById(
+      'transaction-party-container',
+    );
+    const partyNameInput = document.getElementById('transaction-party-name');
     const customerContainer = document.getElementById(
       'transaction-customer-container',
     );
@@ -193,16 +233,185 @@
     );
     const submitLabel = document.getElementById('transaction-submit-label');
     const categoriesByType = JSON.parse(categoryInput.dataset.categories);
+    const canCreateSales = salesContainer.dataset.canCreateSales === 'true';
+    const products = JSON.parse(salesContainer.dataset.products);
+    let isEditing = false;
+    let editingDocumentType = '';
+
+    const updateSalesTotal = () => {
+      const total = Array.from(
+        salesLines.querySelectorAll('.transaction-sales-line'),
+      ).reduce((sum, line) => {
+        const quantity = Number(
+          line.querySelector('.transaction-sale-quantity').value,
+        );
+        const price = Number(
+          line.querySelector('.transaction-sale-price').value,
+        );
+
+        return sum + (Number.isFinite(quantity * price)
+          ? Math.round(quantity * price)
+          : 0);
+      }, 0);
+
+      amountInput.value = String(total);
+      return total;
+    };
+
+    const addTransactionSaleLine = (existingItem = null) => {
+      const line = salesLineTemplate.content.firstElementChild.cloneNode(true);
+      const productSelect = line.querySelector('.transaction-sale-product');
+      const quantityInput = line.querySelector('.transaction-sale-quantity');
+      const priceInput = line.querySelector('.transaction-sale-price');
+      const priceLabel = line.querySelector('.transaction-sale-price-label');
+      const documentType = editingDocumentType || 'SALE';
+
+      products.forEach((product) => {
+        const option = document.createElement('option');
+        option.value = product.id;
+        option.textContent =
+          `${product.name} (${product.sku}) · tồn ${product.stockQuantity} ${product.unit}` +
+          ` · bán ${currencyFormatter.format(getEffectiveSalePrice(product, dateInput.value))}`;
+        if (product.costPrice !== undefined) {
+          option.dataset.costPrice = product.costPrice;
+        }
+        option.dataset.salePrice = product.salePrice;
+        option.dataset.promotionType = product.promotionType || '';
+        option.dataset.promotionValue = product.promotionValue;
+        option.dataset.promotionStartDate = product.promotionStartDate || '';
+        option.dataset.promotionEndDate = product.promotionEndDate || '';
+        productSelect.append(option);
+      });
+
+      productSelect.addEventListener('change', () => {
+        const option = productSelect.selectedOptions[0];
+        priceInput.value = option && option.value
+          ? documentType === 'PURCHASE'
+            ? option.dataset.costPrice || '0'
+            : String(
+                getEffectiveSalePrice(
+                  {
+                    salePrice: option.dataset.salePrice,
+                    promotionType: option.dataset.promotionType,
+                    promotionValue: option.dataset.promotionValue,
+                    promotionStartDate: option.dataset.promotionStartDate,
+                    promotionEndDate: option.dataset.promotionEndDate,
+                  },
+                  dateInput.value,
+                ),
+              )
+          : '';
+        priceInput.dataset.userEdited = 'false';
+        updateSalesTotal();
+      });
+      priceLabel.textContent = documentType === 'PURCHASE'
+        ? 'Giá nhập / đơn vị'
+        : 'Giá bán / đơn vị';
+      quantityInput.addEventListener('input', updateSalesTotal);
+      priceInput.addEventListener('input', () => {
+        priceInput.dataset.userEdited = 'true';
+        updateSalesTotal();
+      });
+      line
+        .querySelector('.transaction-sale-remove')
+        .addEventListener('click', () => {
+          line.remove();
+          updateSalesTotal();
+        });
+
+      if (existingItem) {
+        productSelect.value = String(existingItem.productId || '');
+        quantityInput.value = existingItem.quantity;
+        priceInput.value = existingItem.unitPrice;
+        priceInput.dataset.userEdited = 'true';
+      }
+
+      salesLines.append(line);
+      refreshIcons();
+      updateSalesTotal();
+    };
+
+    const updateSalesMode = () => {
+      const isDocumentEdit = isEditing && Boolean(editingDocumentType);
+      const isLinkedSale =
+        isDocumentEdit ||
+        (!isEditing &&
+          canCreateSales &&
+          typeInput.value === 'THU' &&
+          categoryInput.value === 'Bán hàng');
+      const documentType = editingDocumentType || 'SALE';
+      const isPurchaseEdit = isDocumentEdit && documentType === 'PURCHASE';
+
+      salesContainer.classList.toggle('hidden', !isLinkedSale);
+      typeInput.name = isLinkedSale ? '' : 'type';
+      typeInput.disabled = isDocumentEdit;
+      documentTypeInput.disabled = !isLinkedSale;
+      documentTypeInput.value = documentType;
+      dateInput.name = isLinkedSale ? '' : 'transactionDate';
+      documentDateInput.disabled = !isLinkedSale;
+      documentDateInput.value = dateInput.value;
+      amountInput.name = isLinkedSale ? '' : 'amount';
+      amountInput.required = !isLinkedSale;
+      amountInput.readOnly = isLinkedSale;
+      amountInput.min = isLinkedSale ? '0' : '1';
+      amountLabel.innerHTML = isLinkedSale
+        ? 'Tổng tiền (VNĐ)'
+        : 'Số tiền (VNĐ) <span class="text-rose-500">*</span>';
+      categoryInput.name = isLinkedSale ? '' : 'category';
+      categoryInput.disabled = isDocumentEdit;
+      partyContainer.classList.toggle('hidden', !isPurchaseEdit);
+      partyNameInput.disabled = !isPurchaseEdit;
+      salesTitle.textContent = isPurchaseEdit ? 'Mặt hàng nhập' : 'Mặt hàng bán';
+      salesHelp.textContent = isPurchaseEdit
+        ? 'Giá nhập có thể chỉnh sửa. Phiếu chi và tồn kho chỉ cập nhật sau khi được duyệt.'
+        : 'Giá bán hiện tại (đã áp khuyến mại) được điền sẵn và có thể chỉnh sửa. Tồn kho chỉ trừ sau khi quản lý duyệt.';
+      salesLines
+        .querySelectorAll('input, select')
+        .forEach((input) => {
+          input.disabled = !isLinkedSale;
+        });
+
+      if (!isEditing) {
+        transactionForm.action = isLinkedSale
+          ? '/inventory/documents'
+          : '/transactions';
+      }
+
+      if (isLinkedSale && !isDocumentEdit && salesLines.childElementCount === 0) {
+        addTransactionSaleLine();
+      }
+
+      submitLabel.textContent = isDocumentEdit
+        ? 'Lưu chứng từ'
+        : isLinkedSale
+          ? 'Tạo đơn bán'
+          : 'Tạo phiếu';
+      if (isLinkedSale) {
+        updateSalesTotal();
+      }
+    };
 
     const updateTransactionType = (selectedCategory = categoryInput.value) => {
-      const categories = categoriesByType[typeInput.value] || [];
+      const categories = [...(categoriesByType[typeInput.value] || [])];
+      const availableCategories =
+        !canCreateSales && !isEditing && typeInput.value === 'THU'
+          ? categories.filter((category) => category !== 'Bán hàng')
+          : categories;
+      if (
+        isEditing &&
+        editingDocumentType === 'PURCHASE' &&
+        selectedCategory &&
+        !availableCategories.includes(selectedCategory)
+      ) {
+        availableCategories.push(selectedCategory);
+      }
 
       categoryInput.replaceChildren(
-        ...categories.map((category) => new Option(category, category)),
+        ...availableCategories.map((category) => new Option(category, category)),
       );
-      categoryInput.value = categories.includes(selectedCategory)
+      categoryInput.value = availableCategories.includes(selectedCategory)
         ? selectedCategory
-        : categories[0] || '';
+        : availableCategories[0] || '';
 
       const isExpense = typeInput.value === 'CHI';
       customerContainer.classList.toggle('hidden', isExpense);
@@ -210,36 +419,134 @@
       if (isExpense) {
         customerInput.value = '';
       }
+
+      updateSalesMode();
     };
 
     typeInput.addEventListener('change', () => updateTransactionType());
+    categoryInput.addEventListener('change', updateSalesMode);
+    dateInput.addEventListener('change', () => {
+      documentDateInput.value = dateInput.value;
+      if (
+        transactionForm.action.includes('/inventory/documents') &&
+        editingDocumentType !== 'PURCHASE'
+      ) {
+        salesLines
+          .querySelectorAll('.transaction-sales-line')
+          .forEach((line) => {
+            const priceInput = line.querySelector('.transaction-sale-price');
+            const productSelect = line.querySelector('.transaction-sale-product');
+            const option = productSelect.selectedOptions[0];
+
+            if (option && option.value && priceInput.dataset.userEdited !== 'true') {
+              priceInput.value = String(
+                getEffectiveSalePrice(
+                  {
+                    salePrice: option.dataset.salePrice,
+                    promotionType: option.dataset.promotionType,
+                    promotionValue: option.dataset.promotionValue,
+                    promotionStartDate: option.dataset.promotionStartDate,
+                    promotionEndDate: option.dataset.promotionEndDate,
+                  },
+                  dateInput.value,
+                ),
+              );
+            }
+          });
+        updateSalesTotal();
+      }
+    });
+    document
+      .getElementById('transaction-sales-add-line')
+      .addEventListener('click', addTransactionSaleLine);
+    transactionForm.addEventListener('submit', (event) => {
+      if (transactionForm.action.includes('/inventory/documents')) {
+        const selectedProducts = Array.from(
+          salesLines.querySelectorAll('.transaction-sale-product'),
+        ).map((select) => select.value);
+
+        if (new Set(selectedProducts).size !== selectedProducts.length) {
+          event.preventDefault();
+          showToast('Một hàng hóa chỉ được chọn một lần trong cùng đơn bán.', 'error');
+          return;
+        }
+
+        if (updateSalesTotal() < 1) {
+          event.preventDefault();
+          showToast('Tổng tiền đơn bán phải lớn hơn 0.', 'error');
+        }
+      }
+    });
 
     document.querySelectorAll('[data-transaction-create]').forEach((button) => {
       button.addEventListener('click', () => {
-        transactionForm.action = '/transactions';
+        isEditing = false;
+        editingDocumentType = '';
         transactionForm.reset();
+        transactionForm.action = '/transactions';
+        typeInput.name = 'type';
+        typeInput.disabled = false;
+        documentTypeInput.disabled = true;
+        documentDateInput.disabled = true;
+        categoryInput.name = 'category';
+        categoryInput.disabled = false;
+        dateInput.name = 'transactionDate';
+        amountInput.name = 'amount';
+        partyNameInput.value = '';
+        salesLines.replaceChildren();
+        dateInput.value = new Date().toISOString().slice(0, 10);
         updateTransactionType(categoriesByType.THU[0]);
         modalTitle.textContent = 'Thêm giao dịch';
-        submitLabel.textContent = 'Tạo phiếu';
-        dateInput.value = new Date().toISOString().slice(0, 10);
       });
     });
 
     document.querySelectorAll('[data-transaction-edit]').forEach((button) => {
       button.addEventListener('click', () => {
         const transaction = JSON.parse(button.dataset.transactionEdit);
+        const hasInventoryDocument = Boolean(
+          transaction.inventoryDocumentId &&
+            transaction.inventoryDocumentType,
+        );
 
-        transactionForm.action = `/transactions/${transaction.id}`;
-        typeInput.value = transaction.type;
+        isEditing = true;
+        editingDocumentType = hasInventoryDocument
+          ? transaction.inventoryDocumentType
+          : '';
+        transactionForm.action = hasInventoryDocument
+          ? `/inventory/documents/${transaction.inventoryDocumentId}`
+          : `/transactions/${transaction.id}`;
+        salesLines.replaceChildren();
+        typeInput.name = 'type';
+        typeInput.disabled = false;
+        documentTypeInput.disabled = true;
+        documentDateInput.disabled = true;
+        categoryInput.name = 'category';
+        categoryInput.disabled = false;
+        dateInput.name = 'transactionDate';
+        amountInput.name = 'amount';
+        partyNameInput.value = transaction.inventoryPartyName || '';
+        typeInput.value =
+          editingDocumentType === 'PURCHASE'
+            ? 'CHI'
+            : editingDocumentType === 'SALE'
+              ? 'THU'
+              : transaction.type;
         updateTransactionType(transaction.category);
         amountInput.value = transaction.amount;
         dateInput.value = transaction.transactionDate;
+        documentDateInput.value = transaction.transactionDate;
         paymentStatusInput.value = transaction.paymentStatus;
         customerInput.value =
           transaction.type === 'THU' ? transaction.customerId ?? '' : '';
         descriptionInput.value = transaction.description;
+        if (hasInventoryDocument) {
+          transaction.inventoryItems.forEach(addTransactionSaleLine);
+          updateSalesTotal();
+        }
         modalTitle.textContent = `Sửa phiếu #${transaction.id}`;
-        submitLabel.textContent = 'Lưu thay đổi';
+        submitLabel.textContent = hasInventoryDocument
+          ? 'Lưu chứng từ'
+          : 'Lưu thay đổi';
       });
     });
   }
@@ -425,6 +732,52 @@
     const lineTemplate = document.getElementById('inventory-line-template');
     const products = JSON.parse(inventoryDocumentModal.dataset.products);
 
+    const getOptionProduct = (option) => ({
+      costPrice: option.dataset.costPrice,
+      salePrice: option.dataset.salePrice,
+      promotionType: option.dataset.promotionType,
+      promotionValue: option.dataset.promotionValue,
+      promotionStartDate: option.dataset.promotionStartDate,
+      promotionEndDate: option.dataset.promotionEndDate,
+    });
+
+    const updateInventoryProductOptionLabels = () => {
+      Array.from(linesContainer.querySelectorAll('.inventory-product-select'))
+        .forEach((select) => {
+          Array.from(select.options).forEach((option) => {
+            if (!option.value) {
+              return;
+            }
+
+            const product = getOptionProduct(option);
+            option.textContent =
+              `${option.dataset.name} (${option.dataset.sku}) · tồn ${option.dataset.stockQuantity} ${option.dataset.unit}` +
+              ` · bán ${currencyFormatter.format(getEffectiveSalePrice(product, documentDateInput.value))}`;
+          });
+        });
+    };
+
+    const updateInventoryLinePrice = (line, force = false) => {
+      const priceInput = line.querySelector('.inventory-unit-price');
+
+      if (!force && priceInput.dataset.userEdited === 'true') {
+        return;
+      }
+
+      const option = line.querySelector('.inventory-product-select')
+        .selectedOptions[0];
+      if (!option || !option.value) {
+        priceInput.value = '0';
+        priceInput.dataset.userEdited = 'false';
+        return;
+      }
+
+      priceInput.value = documentTypeInput.value === 'PURCHASE'
+        ? option.dataset.costPrice || '0'
+        : String(getEffectiveSalePrice(getOptionProduct(option), documentDateInput.value));
+      priceInput.dataset.userEdited = 'false';
+    };
+
     const addInventoryLine = () => {
       const line = lineTemplate.content.firstElementChild.cloneNode(true);
       const productSelect = line.querySelector('.inventory-product-select');
@@ -433,11 +786,16 @@
       products.forEach((product) => {
         const option = document.createElement('option');
         option.value = product.id;
-        option.textContent =
-          `${product.name} (${product.sku}) · tồn ${product.stockQuantity} ${product.unit}` +
-          ` · bán ${currencyFormatter.format(product.effectiveSalePrice)}`;
+        option.dataset.name = product.name;
+        option.dataset.sku = product.sku;
+        option.dataset.stockQuantity = product.stockQuantity;
+        option.dataset.unit = product.unit;
         option.dataset.costPrice = product.costPrice;
-        option.dataset.salePrice = product.effectiveSalePrice;
+        option.dataset.salePrice = product.salePrice;
+        option.dataset.promotionType = product.promotionType || '';
+        option.dataset.promotionValue = product.promotionValue;
+        option.dataset.promotionStartDate = product.promotionStartDate || '';
+        option.dataset.promotionEndDate = product.promotionEndDate || '';
         productSelect.append(option);
       });
 
@@ -445,14 +803,14 @@
         .querySelector('.inventory-remove-line')
         .addEventListener('click', () => line.remove());
       productSelect.addEventListener('change', () => {
-        const option = productSelect.selectedOptions[0];
-
-        if (option && documentTypeInput.value === 'PURCHASE') {
-          priceInput.value = option.dataset.costPrice || '0';
-        }
+        updateInventoryLinePrice(line, true);
+      });
+      priceInput.addEventListener('input', () => {
+        priceInput.dataset.userEdited = 'true';
       });
       linesContainer.append(line);
       refreshIcons();
+      updateInventoryProductOptionLabels();
       updateInventoryDocumentType();
     };
 
@@ -466,28 +824,18 @@
       customerContainer.classList.toggle('hidden', isPurchase);
       documentHelp.textContent = isPurchase
         ? 'Tổng giá nhập sẽ tự tạo phiếu chi chờ Quản lý duyệt. Tồn kho và giá vốn bình quân chỉ cập nhật sau khi duyệt.'
-        : 'Giá bán và khuyến mại có hiệu lực theo ngày đơn hàng sẽ tự tạo phiếu thu chờ Quản lý duyệt. Tồn kho chỉ trừ sau khi duyệt.';
+        : 'Giá bán hiện tại (đã áp khuyến mại) được điền sẵn và có thể chỉnh sửa. Phiếu thu chờ Quản lý duyệt; tồn kho chỉ trừ sau khi duyệt.';
 
       linesContainer.querySelectorAll('.inventory-line').forEach((line) => {
-        const priceContainer = line.querySelector(
-          '.inventory-unit-price-container',
-        );
+        const priceLabel = line.querySelector('.inventory-unit-price-label');
         const priceInput = line.querySelector('.inventory-unit-price');
 
-        priceContainer.classList.toggle('hidden', !isPurchase);
-        priceInput.required = isPurchase;
-        priceInput.disabled = !isPurchase;
-
-        if (!isPurchase) {
-          priceInput.value = '0';
-        } else {
-          const option = line.querySelector(
-            '.inventory-product-select',
-          ).selectedOptions[0];
-          if (option && option.dataset.costPrice) {
-            priceInput.value = option.dataset.costPrice;
-          }
-        }
+        priceLabel.textContent = isPurchase
+          ? 'Giá nhập / đơn vị'
+          : 'Giá bán / đơn vị';
+        priceInput.required = true;
+        priceInput.disabled = false;
+        updateInventoryLinePrice(line);
       });
     };
 
@@ -504,10 +852,20 @@
     document
       .getElementById('inventory-add-line')
       .addEventListener('click', addInventoryLine);
-    documentTypeInput.addEventListener(
-      'change',
-      updateInventoryDocumentType,
-    );
+    documentTypeInput.addEventListener('change', () => {
+      linesContainer
+        .querySelectorAll('.inventory-unit-price')
+        .forEach((input) => {
+          input.dataset.userEdited = 'false';
+        });
+      updateInventoryDocumentType();
+    });
+    documentDateInput.addEventListener('change', () => {
+      updateInventoryProductOptionLabels();
+      linesContainer
+        .querySelectorAll('.inventory-line')
+        .forEach((line) => updateInventoryLinePrice(line));
+    });
     inventoryDocumentForm.addEventListener('submit', (event) => {
       const selectedProducts = Array.from(
         linesContainer.querySelectorAll('.inventory-product-select'),

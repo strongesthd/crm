@@ -178,6 +178,10 @@ const createInventoryRouter = (db) => {
               ...(canManageInventory ? { costPrice: product.cost_price } : {}),
               salePrice: product.sale_price,
               effectiveSalePrice: product.effectiveSalePrice,
+              promotionType: product.promotion_type,
+              promotionValue: product.promotion_value,
+              promotionStartDate: product.promotion_start_date,
+              promotionEndDate: product.promotion_end_date,
             }))
         : [],
       documents,
@@ -448,9 +452,17 @@ const createInventoryRouter = (db) => {
           throw createHttpError(400, 'Tổng tiền chứng từ phải là số nguyên dương hợp lệ.');
         }
 
+        const enteredDescription =
+          typeof req.body.description === 'string'
+            ? req.body.description.trim()
+            : '';
+        if (enteredDescription.length > 2000) {
+          throw createHttpError(400, 'Diễn giải tối đa 2.000 ký tự.');
+        }
         const description =
-          `${document.type === 'PURCHASE' ? 'Nhập kho' : 'Bán hàng'} #${documentId}` +
-          (document.partyName ? ` - ${document.partyName}` : '');
+          enteredDescription ||
+          (`${document.type === 'PURCHASE' ? 'Nhập kho' : 'Bán hàng'} #${documentId}` +
+            (document.partyName ? ` - ${document.partyName}` : ''));
         const transactionId = Number(
           db
             .prepare(
@@ -486,6 +498,173 @@ const createInventoryRouter = (db) => {
         `Đã tạo chứng từ kho #${documentId} và phiếu thu chi chờ Quản lý duyệt.`,
       );
       res.redirect('/inventory');
+    },
+  );
+
+  router.post(
+    '/documents/:id',
+    requireRoles(...INVENTORY_DOCUMENT_ROLES, 'cashier'),
+    (req, res) => {
+      const documentId = parseRecordId(req.params.id);
+      const existingDocument = db
+        .prepare(
+          `SELECT d.*, t.approval_status AS transaction_approval_status
+           FROM inventory_documents d
+           JOIN transactions t ON t.id = d.transaction_id
+           WHERE d.id = ?`,
+        )
+        .get(documentId);
+
+      if (!existingDocument) {
+        throw createHttpError(404, 'Không tìm thấy chứng từ cần chỉnh sửa.');
+      }
+
+      if (
+        existingDocument.approval_status !== 'PENDING' ||
+        existingDocument.transaction_approval_status !== 'PENDING'
+      ) {
+        throw createHttpError(409, 'Chỉ có thể sửa chứng từ đang chờ duyệt.');
+      }
+
+      if (
+        !req.currentUser.isAdmin &&
+        req.currentUser.role !== 'accountant' &&
+        existingDocument.created_by !== req.currentUser.id
+      ) {
+        throw createHttpError(403, 'Bạn không có quyền sửa chứng từ này.');
+      }
+
+      if (req.currentUser.role === 'sale' && req.body.type !== 'SALE') {
+        throw createHttpError(403, 'Sale chỉ được sửa chứng từ bán hàng.');
+      }
+
+      const document = readDocument(req.body, db);
+      if (document.type !== existingDocument.document_type) {
+        throw createHttpError(400, 'Không thể đổi loại chứng từ khi chỉnh sửa.');
+      }
+
+      if (req.currentUser.role === 'sale' && document.customerId !== null) {
+        const customer = db
+          .prepare(
+            `SELECT c.* FROM customers c
+             WHERE c.id = ?`,
+          )
+          .get(document.customerId);
+        const accessible =
+          customer &&
+          (customer.is_public === 1 ||
+            customer.owner_id === req.currentUser.id ||
+            db
+              .prepare(
+                'SELECT 1 FROM customer_shares WHERE customer_id = ? AND user_id = ?',
+              )
+              .get(document.customerId, req.currentUser.id));
+        if (!accessible) {
+          throw createHttpError(403, 'Bạn không có quyền bán cho khách hàng này.');
+        }
+      }
+
+      const enteredDescription =
+        typeof req.body.description === 'string'
+          ? req.body.description.trim()
+          : '';
+      if (enteredDescription.length > 2000) {
+        throw createHttpError(400, 'Diễn giải tối đa 2.000 ký tự.');
+      }
+      const description =
+        enteredDescription ||
+        (`${document.type === 'PURCHASE' ? 'Nhập kho' : 'Bán hàng'} #${documentId}` +
+          (document.partyName ? ` - ${document.partyName}` : ''));
+      let totalAmount = 0;
+      for (const item of document.items) {
+        totalAmount += Math.round(
+          item.quantity * (item.unitPrice - item.discountPerUnit),
+        );
+      }
+
+      if (
+        !Number.isSafeInteger(totalAmount) ||
+        totalAmount < 1 ||
+        totalAmount > MAX_AMOUNT
+      ) {
+        throw createHttpError(
+          400,
+          'Tổng tiền chứng từ phải là số nguyên dương hợp lệ.',
+        );
+      }
+
+      const updateDocument = db.transaction(() => {
+        validateAvailableStock(db, document, documentId);
+        const documentResult = db
+          .prepare(
+            `UPDATE inventory_documents
+             SET document_date = ?, party_name = ?, customer_id = ?,
+               payment_status = ?, reviewed_by = NULL, rejection_reason = ''
+             WHERE id = ? AND approval_status = 'PENDING'`,
+          )
+          .run(
+            document.date,
+            document.partyName,
+            document.customerId,
+            document.paymentStatus,
+            documentId,
+          );
+        if (documentResult.changes === 0) {
+          throw createHttpError(409, 'Chứng từ không còn ở trạng thái chờ duyệt.');
+        }
+        db.prepare(
+          'DELETE FROM inventory_document_items WHERE document_id = ?',
+        ).run(documentId);
+
+        const insertItem = db.prepare(
+          `INSERT INTO inventory_document_items
+            (document_id, product_id, product_name, sku, unit, quantity,
+             unit_price, unit_cost, discount_per_unit)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+        for (const item of document.items) {
+          insertItem.run(
+            documentId,
+            item.product.id,
+            item.product.name,
+            item.product.sku,
+            item.product.unit,
+            item.quantity,
+            item.unitPrice,
+            item.unitCost,
+            item.discountPerUnit,
+          );
+        }
+
+        const result = db
+          .prepare(
+            `UPDATE transactions
+             SET type = ?, amount = ?, category = ?, description = ?,
+               transaction_date = ?, payment_status = ?, customer_id = ?,
+               approval_status = 'PENDING', reviewed_by = NULL,
+               rejection_reason = ''
+             WHERE id = ? AND approval_status = 'PENDING'`,
+          )
+          .run(
+            document.type === 'PURCHASE' ? 'CHI' : 'THU',
+            totalAmount,
+            document.type === 'PURCHASE' ? 'Nhập hàng' : 'Bán hàng',
+            description,
+            document.date,
+            document.paymentStatus,
+            document.customerId,
+            existingDocument.transaction_id,
+          );
+
+        if (result.changes === 0) {
+          throw createHttpError(409, 'Chứng từ không còn ở trạng thái chờ duyệt.');
+        }
+      });
+
+      updateDocument();
+
+      setFlash(req, 'success', 'Đã cập nhật chứng từ; phiếu vẫn chờ Quản lý duyệt.');
+      res.redirect('/transactions');
     },
   );
 
@@ -666,14 +845,18 @@ const readDocument = (body, db) => {
       };
     }
 
-    const discountPerUnit = getCurrentSalePrice(product, date).discount;
+    const unitPrice = readInteger(
+      String(unitPriceInput),
+      'Giá bán',
+      0,
+    );
 
     return {
-      discountPerUnit,
+      discountPerUnit: 0,
       product,
       quantity,
       unitCost: product.cost_price,
-      unitPrice: product.sale_price,
+      unitPrice,
     };
   });
 
@@ -687,20 +870,23 @@ const readDocument = (body, db) => {
   };
 };
 
-const validateAvailableStock = (db, document) => {
+const validateAvailableStock = (db, document, excludedDocumentId = null) => {
   if (document.type !== 'SALE') {
     return;
   }
 
-  const pendingSales = db
-    .prepare(
-      `SELECT i.product_id, SUM(i.quantity) AS quantity
-       FROM inventory_document_items i
-       JOIN inventory_documents d ON d.id = i.document_id
-       WHERE d.document_type = 'SALE' AND d.approval_status = 'PENDING'
-       GROUP BY i.product_id`,
-    )
-    .all();
+  const pendingSalesQuery = db.prepare(
+    `SELECT i.product_id, SUM(i.quantity) AS quantity
+     FROM inventory_document_items i
+     JOIN inventory_documents d ON d.id = i.document_id
+     WHERE d.document_type = 'SALE' AND d.approval_status = 'PENDING'
+       ${excludedDocumentId === null ? '' : 'AND d.id <> ?'}
+     GROUP BY i.product_id`,
+  );
+  const pendingSales =
+    excludedDocumentId === null
+      ? pendingSalesQuery.all()
+      : pendingSalesQuery.all(excludedDocumentId);
   const pendingByProductId = new Map(
     pendingSales.map((item) => [item.product_id, item.quantity]),
   );

@@ -496,6 +496,15 @@ test('enforces staff permissions and the transaction approval workflow', async (
     accountantId,
   );
 
+  const pendingTransactionsPage = await fetch(`${baseUrl}/transactions`, {
+    headers: { cookie: accountantCookie },
+  });
+  const pendingTransactionsHtml = await pendingTransactionsPage.text();
+  assert.match(
+    pendingTransactionsHtml,
+    new RegExp(`aria-label="Xóa phiếu #${pendingTransaction.id}"`),
+  );
+
   const adminApprovalResponse = await postForm(
     baseUrl,
     `/transactions/${pendingTransaction.id}/approve`,
@@ -662,6 +671,48 @@ test('enforces staff permissions and the transaction approval workflow', async (
     db.prepare('SELECT approval_status FROM transactions WHERE id = ?')
       .get(selfApproveTransaction.id).approval_status,
     'PENDING',
+  );
+
+  const deleteOwnPendingResponse = await postForm(
+    baseUrl,
+    `/transactions/${selfApproveTransaction.id}/delete`,
+    cashierCookie,
+    cashierCsrfToken,
+  );
+  const deleteOtherPendingResponse = await postForm(
+    baseUrl,
+    `/transactions/${pendingTransaction.id}/delete`,
+    cashierCookie,
+    cashierCsrfToken,
+  );
+  const accountantDeleteFields = {
+    ...selfApproveFields,
+    description: 'Phiếu chờ duyệt kế toán xóa',
+  };
+  await postForm(
+    baseUrl,
+    '/transactions',
+    cashierCookie,
+    cashierCsrfToken,
+    accountantDeleteFields,
+  );
+  const accountantDeleteTransaction = db
+    .prepare('SELECT id FROM transactions WHERE description = ?')
+    .get(accountantDeleteFields.description);
+  const accountantDeletePendingResponse = await postForm(
+    baseUrl,
+    `/transactions/${accountantDeleteTransaction.id}/delete`,
+    accountantCookie,
+    accountantCsrfToken,
+  );
+
+  assert.equal(deleteOwnPendingResponse.status, 302);
+  assert.equal(deleteOtherPendingResponse.status, 403);
+  assert.equal(accountantDeletePendingResponse.status, 302);
+  assert.equal(
+    db.prepare('SELECT 1 FROM transactions WHERE id = ?')
+      .get(accountantDeleteTransaction.id),
+    undefined,
   );
 
   const rejectedFields = {
@@ -915,6 +966,13 @@ test('grants managers administrator-level permissions', async (context) => {
     managerCookie,
     managerCsrfToken,
   );
+  const editApprovedResponse = await postForm(
+    baseUrl,
+    `/transactions/${transaction.id}`,
+    managerCookie,
+    managerCsrfToken,
+    { ...transactionFields, amount: '9999' },
+  );
   const deleteResponse = await postForm(
     baseUrl,
     `/transactions/${transaction.id}/delete`,
@@ -926,9 +984,79 @@ test('grants managers administrator-level permissions', async (context) => {
   assert.doesNotMatch(adminTransactionsHtml, /title="Duyệt phiếu"/);
   assert.match(managerTransactionsHtml, /title="Duyệt phiếu"/);
   assert.equal(approveResponse.status, 302);
+  assert.equal(editApprovedResponse.status, 403);
   assert.equal(deleteResponse.status, 302);
   assert.equal(
     db.prepare('SELECT 1 FROM transactions WHERE id = ?').get(transaction.id),
+    undefined,
+  );
+
+  const managerDeleteFields = {
+    ...transactionFields,
+    description: 'Phiếu chờ duyệt do quản lý xóa',
+  };
+  await postForm(
+    baseUrl,
+    '/transactions',
+    managerCookie,
+    managerCsrfToken,
+    managerDeleteFields,
+  );
+  const managerDeleteTransaction = db
+    .prepare('SELECT id FROM transactions WHERE description = ?')
+    .get(managerDeleteFields.description);
+  const managerDeleteResponse = await postForm(
+    baseUrl,
+    `/transactions/${managerDeleteTransaction.id}/delete`,
+    managerCookie,
+    managerCsrfToken,
+  );
+
+  assert.equal(managerDeleteResponse.status, 302);
+  assert.equal(
+    db.prepare('SELECT 1 FROM transactions WHERE id = ?')
+      .get(managerDeleteTransaction.id),
+    undefined,
+  );
+
+  const linkedTransactionId = Number(
+    db
+      .prepare(
+        `INSERT INTO transactions
+          (type, amount, category, description, transaction_date,
+           payment_status, approval_status, created_by)
+         VALUES ('THU', 1234, 'Bán hàng', 'Phiếu kho chờ duyệt', ?, 'Công nợ',
+           'PENDING', ?)`,
+      )
+      .run(transactionFields.transactionDate, cashierId).lastInsertRowid,
+  );
+  const linkedDocumentId = Number(
+    db
+      .prepare(
+        `INSERT INTO inventory_documents
+          (document_type, document_date, party_name, payment_status,
+           transaction_id, created_by)
+         VALUES ('SALE', ?, 'Khách hàng', 'Công nợ', ?, ?)`,
+      )
+      .run(transactionFields.transactionDate, linkedTransactionId, cashierId)
+      .lastInsertRowid,
+  );
+  const deleteLinkedPendingResponse = await postForm(
+    baseUrl,
+    `/transactions/${linkedTransactionId}/delete`,
+    managerCookie,
+    managerCsrfToken,
+  );
+
+  assert.equal(deleteLinkedPendingResponse.status, 302);
+  assert.equal(
+    db.prepare('SELECT 1 FROM transactions WHERE id = ?')
+      .get(linkedTransactionId),
+    undefined,
+  );
+  assert.equal(
+    db.prepare('SELECT 1 FROM inventory_documents WHERE id = ?')
+      .get(linkedDocumentId),
     undefined,
   );
 
@@ -982,6 +1110,19 @@ test('grants managers administrator-level permissions', async (context) => {
   assert.equal(rejectedCsvResponse.status, 200);
   assert.match(rejectedCsv, /"Từ chối"/);
   assert.match(rejectedCsv, /"Phiếu do quản lý từ chối"/);
+  const deleteRejectedResponse = await postForm(
+    baseUrl,
+    `/transactions/${rejectedTransaction.id}/delete`,
+    managerCookie,
+    managerCsrfToken,
+  );
+
+  assert.equal(deleteRejectedResponse.status, 302);
+  assert.equal(
+    db.prepare('SELECT 1 FROM transactions WHERE id = ?')
+      .get(rejectedTransaction.id),
+    undefined,
+  );
 });
 
 test('links inventory documents to cashbook and limits cost visibility', async (context) => {
@@ -1203,6 +1344,37 @@ test('links inventory documents to cashbook and limits cost visibility', async (
   const productId = createdProduct.id;
   assert.match(createdProduct.sku, /^TRIAPK\d{4}$/);
   assert.notEqual(createdProduct.sku, 'MANUAL-SKU-SHOULD-BE-IGNORED');
+  const cashbookResponse = await fetch(`${baseUrl}/transactions`, {
+    headers: { cookie: managerCookie },
+  });
+  const cashbookHtml = await cashbookResponse.text();
+  assert.equal(cashbookResponse.status, 200);
+  assert.match(cashbookHtml, /id="transaction-sales-container"/);
+  assert.match(cashbookHtml, /data-can-create-sales="true"/);
+  assert.match(cashbookHtml, /transaction-sales-line-template/);
+  assert.match(cashbookHtml, /Sản phẩm kiểm tra tồn/);
+  const unlinkedSaleResponse = await postForm(
+    baseUrl,
+    '/transactions',
+    managerCookie,
+    managerCsrfToken,
+    {
+      type: 'THU',
+      amount: '1000',
+      category: 'Bán hàng',
+      description: 'Bán hàng không có mặt hàng',
+      transactionDate: today,
+      paymentStatus: 'Đã thanh toán',
+      customerId: '',
+    },
+  );
+  assert.equal(unlinkedSaleResponse.status, 400);
+  assert.equal(
+    db
+      .prepare('SELECT 1 FROM transactions WHERE description = ?')
+      .get('Bán hàng không có mặt hàng'),
+    undefined,
+  );
   const secondProductResponse = await postForm(
     baseUrl,
     '/inventory/products',
@@ -1320,6 +1492,39 @@ test('links inventory documents to cashbook and limits cost visibility', async (
     0,
   );
 
+  const purchaseEditResponse = await postForm(
+    baseUrl,
+    `/inventory/documents/${purchaseDocument.id}`,
+    accountantCookie,
+    accountantCsrfToken,
+    {
+      type: 'PURCHASE',
+      date: today,
+      partyName: 'Nhà cung cấp đã cập nhật',
+      paymentStatus: 'Đã thanh toán',
+      productId: String(productId),
+      quantity: '10',
+      unitPrice: '1000',
+      description: 'Phiếu nhập đã chỉnh sửa',
+    },
+  );
+  assert.equal(purchaseEditResponse.status, 302);
+  assert.deepEqual(
+    db
+      .prepare(
+        `SELECT d.party_name, t.amount, t.description
+         FROM inventory_documents d
+         JOIN transactions t ON t.id = d.transaction_id
+         WHERE d.id = ?`,
+      )
+      .get(purchaseDocument.id),
+    {
+      party_name: 'Nhà cung cấp đã cập nhật',
+      amount: 10000,
+      description: 'Phiếu nhập đã chỉnh sửa',
+    },
+  );
+
   const approvePurchaseResponse = await postForm(
     baseUrl,
     `/transactions/${purchaseDocument.transaction_id}/approve`,
@@ -1347,7 +1552,7 @@ test('links inventory documents to cashbook and limits cost visibility', async (
       paymentStatus: 'Công nợ',
       productId: String(productId),
       quantity: '2',
-      unitPrice: '0',
+      unitPrice: '500',
     },
   );
   const saleDocument = db
@@ -1363,13 +1568,74 @@ test('links inventory documents to cashbook and limits cost visibility', async (
   assert.equal(saleResponse.status, 302);
   assert.equal(saleDocument.approval_status, 'PENDING');
   assert.equal(saleDocument.type, 'THU');
-  assert.equal(saleDocument.amount, 3600);
+  assert.equal(saleDocument.amount, 1000);
+  assert.deepEqual(
+    db
+      .prepare(
+        `SELECT unit_price, discount_per_unit FROM inventory_document_items
+         WHERE document_id = ?`,
+      )
+      .get(saleDocument.id),
+    { unit_price: 500, discount_per_unit: 0 },
+  );
   assert.equal(saleDocument.payment_status, 'Công nợ');
   assert.equal(saleDocument.transaction_status, 'PENDING');
   assert.equal(
     db.prepare('SELECT stock_quantity FROM products WHERE id = ?')
       .get(productId).stock_quantity,
     10,
+  );
+
+  const saleEditResponse = await postForm(
+    baseUrl,
+    `/inventory/documents/${saleDocument.id}`,
+    accountantCookie,
+    accountantCsrfToken,
+    {
+      type: 'SALE',
+      date: today,
+      partyName: 'Khách mua thử',
+      paymentStatus: 'Công nợ',
+      productId: String(productId),
+      quantity: '2',
+      unitPrice: '600',
+      description: 'Đơn bán đã chỉnh sửa',
+    },
+  );
+  assert.equal(saleEditResponse.status, 302);
+  assert.deepEqual(
+    db
+      .prepare(
+        `SELECT t.amount, t.description, d.approval_status,
+          i.unit_price, i.discount_per_unit
+         FROM transactions t
+         JOIN inventory_documents d ON d.transaction_id = t.id
+         JOIN inventory_document_items i ON i.document_id = d.id
+         WHERE t.id = ?`,
+      )
+      .get(saleDocument.transaction_id),
+    {
+      amount: 1200,
+      description: 'Đơn bán đã chỉnh sửa',
+      approval_status: 'PENDING',
+      unit_price: 600,
+      discount_per_unit: 0,
+    },
+  );
+  assert.equal(
+    db.prepare('SELECT stock_quantity FROM products WHERE id = ?')
+      .get(productId).stock_quantity,
+    10,
+  );
+
+  const pendingSaleCashbookResponse = await fetch(
+    `${baseUrl}/transactions`,
+    { headers: { cookie: accountantCookie } },
+  );
+  const pendingSaleCashbookHtml = await pendingSaleCashbookResponse.text();
+  assert.match(
+    pendingSaleCashbookHtml,
+    new RegExp(`aria-label="Sửa phiếu #${saleDocument.transaction_id}"`),
   );
 
   const insufficientSaleResponse = await postForm(
@@ -1384,7 +1650,7 @@ test('links inventory documents to cashbook and limits cost visibility', async (
       paymentStatus: 'Đã thanh toán',
       productId: String(productId),
       quantity: '11',
-      unitPrice: '0',
+      unitPrice: '500',
     },
   );
 
@@ -1526,7 +1792,7 @@ test('links inventory documents to cashbook and limits cost visibility', async (
          WHERE document_id = ?`,
       )
       .get(saleDocument.id).gross_profit,
-    1600,
+    -800,
   );
   assert.equal(
     db.prepare('SELECT stock_quantity FROM products WHERE id = ?')
@@ -1555,9 +1821,24 @@ test('links inventory documents to cashbook and limits cost visibility', async (
     adminCookie,
     adminCsrfToken,
   );
+  const approvedInventoryDocumentEditResponse = await postForm(
+    baseUrl,
+    `/inventory/documents/${saleDocument.id}`,
+    managerCookie,
+    managerCsrfToken,
+    {
+      type: 'SALE',
+      date: today,
+      paymentStatus: 'Công nợ',
+      productId: String(productId),
+      quantity: '2',
+      unitPrice: '600',
+    },
+  );
 
   assert.equal(linkedTransactionEditResponse.status, 403);
   assert.equal(financeTransactionDeleteResponse.status, 409);
+  assert.equal(approvedInventoryDocumentEditResponse.status, 409);
 });
 
 test('preserves CRM records and inventory options during migrations', () => {
@@ -1857,7 +2138,7 @@ test('limits Sale access to owned, public, and shared customers and hides financ
     {
       type: 'THU',
       amount: '12345',
-      category: 'Bán hàng',
+      category: 'Dịch vụ',
       description: 'Giao dịch của Sale Một',
       transactionDate: today,
       paymentStatus: 'Đã thanh toán',
@@ -1943,12 +2224,13 @@ test('limits Sale access to owned, public, and shared customers and hides financ
       customerId: String(otherCustomer.id),
       productId: String(productId),
       quantity: '1',
-      unitPrice: '0',
+      unitPrice: '1',
     },
   );
   const createdSaleDocument = db
     .prepare(
-      `SELECT d.created_by, d.approval_status, t.approval_status AS transaction_status
+      `SELECT d.id, d.created_by, d.approval_status, t.amount,
+        t.approval_status AS transaction_status
        FROM inventory_documents d
        JOIN transactions t ON t.id = d.transaction_id
        WHERE d.created_by = ? AND d.customer_id = ?
@@ -1957,11 +2239,55 @@ test('limits Sale access to owned, public, and shared customers and hides financ
     .get(saleId, otherCustomer.id);
 
   assert.equal(createSaleDocumentResponse.status, 302);
-  assert.deepEqual(createdSaleDocument, {
-    created_by: saleId,
-    approval_status: 'PENDING',
-    transaction_status: 'PENDING',
-  });
+  assert.deepEqual(
+    {
+      created_by: createdSaleDocument.created_by,
+      approval_status: createdSaleDocument.approval_status,
+      amount: createdSaleDocument.amount,
+      transaction_status: createdSaleDocument.transaction_status,
+    },
+    {
+      created_by: saleId,
+      approval_status: 'PENDING',
+      amount: 1,
+      transaction_status: 'PENDING',
+    },
+  );
+  assert.equal(
+    db
+      .prepare(
+        `SELECT unit_price FROM inventory_document_items
+         WHERE document_id = ?`,
+      )
+      .get(createdSaleDocument.id).unit_price,
+    1,
+  );
+  const editOwnSaleDocumentResponse = await postForm(
+    baseUrl,
+    `/inventory/documents/${createdSaleDocument.id}`,
+    saleCookie,
+    saleCsrfToken,
+    {
+      type: 'SALE',
+      date: today,
+      paymentStatus: 'Đã thanh toán',
+      customerId: String(otherCustomer.id),
+      productId: String(productId),
+      quantity: '1',
+      unitPrice: '2',
+      description: 'Đơn bán Sale đã sửa',
+    },
+  );
+  assert.equal(editOwnSaleDocumentResponse.status, 302);
+  assert.equal(
+    db
+      .prepare('SELECT amount FROM transactions WHERE id = ?')
+      .get(
+        db.prepare('SELECT transaction_id FROM inventory_documents WHERE id = ?')
+          .get(createdSaleDocument.id).transaction_id,
+      ).amount,
+    2,
+  );
 
   const dashboardResponse = await fetch(`${baseUrl}/`, {
     headers: { cookie: saleCookie },
