@@ -380,9 +380,36 @@
       if (existingItem) {
         productSelect.value = String(existingItem.productId || '');
         quantityInput.value = existingItem.quantity;
-        priceInput.value = existingItem.unitPrice;
+        const selectedOption = productSelect.selectedOptions[0];
+        const savedUnitPrice = Number(existingItem.unitPrice);
+        const effectiveSalePrice =
+          documentType === 'SALE' && selectedOption && selectedOption.value
+            ? getEffectiveSalePrice(
+                {
+                  salePrice: selectedOption.dataset.salePrice,
+                  effectiveSalePrice: selectedOption.dataset.effectiveSalePrice,
+                  effectiveSalePriceDate:
+                    selectedOption.dataset.effectiveSalePriceDate,
+                  promotionType: selectedOption.dataset.promotionType,
+                  promotionValue: selectedOption.dataset.promotionValue,
+                  promotionStartDate:
+                    selectedOption.dataset.promotionStartDate,
+                  promotionEndDate: selectedOption.dataset.promotionEndDate,
+                },
+                dateInput.value,
+              )
+            : savedUnitPrice;
+        const useCurrentSalePrice =
+          documentType === 'SALE' &&
+          selectedOption &&
+          selectedOption.value &&
+          savedUnitPrice === Number(selectedOption.dataset.salePrice);
+
+        priceInput.value = useCurrentSalePrice
+          ? String(effectiveSalePrice)
+          : existingItem.unitPrice;
         formatMoneyInput(priceInput);
-        priceInput.dataset.userEdited = 'true';
+        priceInput.dataset.userEdited = String(!useCurrentSalePrice);
       }
 
       salesLines.append(line);
