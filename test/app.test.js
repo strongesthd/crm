@@ -1353,6 +1353,23 @@ test('links inventory documents to cashbook and limits cost visibility', async (
   assert.match(cashbookHtml, /data-can-create-sales="true"/);
   assert.match(cashbookHtml, /transaction-sales-line-template/);
   assert.match(cashbookHtml, /Sản phẩm kiểm tra tồn/);
+  const productsDataMatch = cashbookHtml.match(
+    /id="transaction-sales-container"[^>]*data-products="([^"]*)"/,
+  );
+  assert.ok(productsDataMatch);
+  const productsForForms = JSON.parse(
+    productsDataMatch[1]
+      .replace(/&#34;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>'),
+  );
+  const discountedProduct = productsForForms.find(
+    (product) => product.id === productId,
+  );
+  assert.equal(discountedProduct.effectiveSalePrice, 1800);
+  assert.equal(discountedProduct.effectiveSalePriceDate, today);
   const unlinkedSaleResponse = await postForm(
     baseUrl,
     '/transactions',

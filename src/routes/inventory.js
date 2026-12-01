@@ -5,6 +5,7 @@ const { PAYMENT_STATUSES } = require('../db');
 const { requireRoles } = require('../middleware/auth');
 const { setFlash } = require('../middleware/flash');
 const { formatCurrency, formatDate } = require('../utils/format');
+const { getEffectiveSalePrice } = require('../utils/inventory-pricing');
 const { createPagination } = require('../utils/pagination');
 const { isValidDate } = require('./transactions');
 
@@ -47,10 +48,11 @@ const createInventoryRouter = (db) => {
       )
       .all()
       .map((product) => {
-        const priceInfo = getCurrentSalePrice(product, today);
+        const priceInfo = getEffectiveSalePrice(product, today);
         const viewProduct = {
           ...product,
           effectiveSalePrice: priceInfo.price,
+          effectiveSalePriceDate: today,
           formattedSalePrice: formatCurrency(priceInfo.price),
           formattedListPrice: formatCurrency(product.sale_price),
           formattedStock: formatQuantity(product.stock_quantity),
@@ -178,6 +180,7 @@ const createInventoryRouter = (db) => {
               ...(canManageInventory ? { costPrice: product.cost_price } : {}),
               salePrice: product.sale_price,
               effectiveSalePrice: product.effectiveSalePrice,
+              effectiveSalePriceDate: product.effectiveSalePriceDate,
               promotionType: product.promotion_type,
               promotionValue: product.promotion_value,
               promotionStartDate: product.promotion_start_date,
@@ -905,27 +908,6 @@ const validateAvailableStock = (db, document, excludedDocumentId = null) => {
       );
     }
   }
-};
-
-const getCurrentSalePrice = (product, date) => {
-  const isPromotionActive =
-    product.promotion_type &&
-    (!product.promotion_start_date || date >= product.promotion_start_date) &&
-    (!product.promotion_end_date || date <= product.promotion_end_date);
-
-  if (!isPromotionActive) {
-    return { discount: 0, price: product.sale_price };
-  }
-
-  const discount =
-    product.promotion_type === 'percent'
-      ? Math.round((product.sale_price * product.promotion_value) / 100)
-      : Math.min(product.sale_price, product.promotion_value);
-
-  return {
-    discount,
-    price: product.sale_price - discount,
-  };
 };
 
 const readText = (value, label, maxLength) => {

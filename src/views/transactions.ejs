@@ -130,7 +130,7 @@
             <select id="transaction-type" name="type" required class="form-input"><option value="THU">Thu</option><option value="CHI">Chi</option></select>
           </div>
           <div><label id="transaction-amount-label" for="transaction-amount" class="form-label">Số tiền (VNĐ) <span class="text-rose-500">*</span></label>
-            <input id="transaction-amount" name="amount" type="number" min="1" max="9000000000000" step="1" required class="form-input" placeholder="Ví dụ: 15000000">
+            <input id="transaction-amount" name="amount" type="text" inputmode="numeric" pattern="[0-9.]*" maxlength="17" data-money-input required class="form-input" placeholder="Ví dụ: 1.500.000">
           </div>
         </div>
         <div class="grid gap-4 sm:grid-cols-2">
@@ -171,7 +171,7 @@
   <div class="transaction-sales-line grid gap-3 rounded-xl border border-slate-200 p-3 sm:grid-cols-[minmax(0,1fr)_110px_160px_auto]">
     <div><label class="form-label">Hàng hóa</label><select name="productId" required class="transaction-sale-product form-input"><option value="">Chọn mặt hàng</option></select></div>
     <div><label class="form-label">Số lượng</label><input name="quantity" type="number" min="0.001" max="1000000000" step="0.001" value="1" required class="transaction-sale-quantity form-input"></div>
-    <div><label class="transaction-sale-price-label form-label">Giá bán / đơn vị</label><input name="unitPrice" type="number" min="0" max="9000000000000" step="1" required class="transaction-sale-price form-input"></div>
+    <div><label class="transaction-sale-price-label form-label">Giá bán / đơn vị</label><input name="unitPrice" type="text" inputmode="numeric" pattern="[0-9.]*" maxlength="17" data-money-input required class="transaction-sale-price form-input"></div>
     <button type="button" class="transaction-sale-remove mt-6 rounded-lg px-2 text-rose-600 hover:bg-rose-50" aria-label="Xóa dòng"><i data-lucide="x" class="h-5 w-5"></i></button>
   </div>
 </template>

@@ -219,13 +219,13 @@
         <div class="sm:col-span-2"><label for="inventory-name" class="form-label">Tên hàng hóa *</label><input id="inventory-name" name="name" required maxlength="160" class="form-input"><p class="mt-1 text-xs text-slate-400">Mã hàng sẽ tự sinh theo danh mục.</p></div>
         <div><label for="inventory-category" class="form-label">Danh mục *</label><select id="inventory-category" name="category" required class="form-input"><% categories.forEach((category) => { %><option value="<%= category.name %>" <%= category.name === 'Khác' ? 'selected' : '' %>><%= category.name %></option><% }) %></select></div>
         <div><label for="inventory-unit" class="form-label">Đơn vị tính *</label><select id="inventory-unit" name="unit" required class="form-input"><% units.forEach((unit) => { %><option value="<%= unit.name %>" <%= unit.name === 'Cái' ? 'selected' : '' %>><%= unit.name %></option><% }) %></select></div>
-        <div><label for="inventory-cost-price" class="form-label">Giá vốn hiện tại (VNĐ) *</label><input id="inventory-cost-price" name="costPrice" type="number" min="0" max="9000000000000" step="1" required class="form-input" value="0"></div>
-        <div><label for="inventory-sale-price" class="form-label">Giá bán (VNĐ) *</label><input id="inventory-sale-price" name="salePrice" type="number" min="1" max="9000000000000" step="1" required class="form-input"></div>
+        <div><label for="inventory-cost-price" class="form-label">Giá vốn hiện tại (VNĐ) *</label><input id="inventory-cost-price" name="costPrice" type="text" inputmode="numeric" pattern="[0-9.]*" maxlength="17" data-money-input required class="form-input" value="0"></div>
+        <div><label for="inventory-sale-price" class="form-label">Giá bán (VNĐ) *</label><input id="inventory-sale-price" name="salePrice" type="text" inputmode="numeric" pattern="[0-9.]*" maxlength="17" data-money-input required class="form-input"></div>
         <div>
           <label for="inventory-promotion-type" class="form-label">Khuyến mại</label>
           <select id="inventory-promotion-type" name="promotionType" class="form-input"><option value="">Không khuyến mại</option><option value="percent">Giảm theo phần trăm</option><option value="fixed">Giảm số tiền cố định / đơn vị</option></select>
         </div>
-        <div><label for="inventory-promotion-value" class="form-label">Mức giảm (%) hoặc VNĐ</label><input id="inventory-promotion-value" name="promotionValue" type="number" min="0" step="1" class="form-input" value="0"></div>
+        <div><label for="inventory-promotion-value" class="form-label">Mức giảm (%) hoặc VNĐ</label><input id="inventory-promotion-value" name="promotionValue" type="text" inputmode="numeric" pattern="[0-9.]*" maxlength="17" data-money-input class="form-input" value="0"></div>
         <div><label for="inventory-promotion-start" class="form-label">Từ ngày</label><input id="inventory-promotion-start" name="promotionStartDate" type="date" class="form-input"></div>
         <div><label for="inventory-promotion-end" class="form-label">Đến ngày</label><input id="inventory-promotion-end" name="promotionEndDate" type="date" class="form-input"></div>
         <div class="flex justify-end gap-2 border-t border-slate-100 pt-4 sm:col-span-2">
@@ -272,7 +272,7 @@
   <div class="inventory-line grid gap-3 rounded-xl border border-slate-200 p-3 sm:grid-cols-[minmax(0,1fr)_130px_180px_auto]">
     <div><label class="form-label">Hàng hóa</label><select name="productId" required class="inventory-product-select form-input"><option value="">Chọn mặt hàng</option></select></div>
     <div><label class="form-label">Số lượng</label><input name="quantity" type="number" min="0.001" max="1000000000" step="0.001" value="1" required class="form-input"></div>
-    <div class="inventory-unit-price-container"><label class="inventory-unit-price-label form-label">Giá nhập / đơn vị</label><input name="unitPrice" type="number" min="0" max="9000000000000" step="1" value="0" required class="inventory-unit-price form-input"></div>
+    <div class="inventory-unit-price-container"><label class="inventory-unit-price-label form-label">Giá nhập / đơn vị</label><input name="unitPrice" type="text" inputmode="numeric" pattern="[0-9.]*" maxlength="17" data-money-input value="0" required class="inventory-unit-price form-input"></div>
     <button type="button" class="inventory-remove-line mt-6 rounded-lg px-2 text-rose-600 hover:bg-rose-50" aria-label="Xóa dòng"><i data-lucide="x" class="h-5 w-5"></i></button>
   </div>
 </template>

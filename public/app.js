@@ -5,7 +5,60 @@
     maximumFractionDigits: 0,
   });
 
+  const getMoneyDigits = (value) => String(value ?? '').replace(/\D/g, '');
+  const formatMoneyDigits = (value) =>
+    getMoneyDigits(value).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  const formatMoneyInput = (input) => {
+    const value = input.value;
+    const cursorPosition = input.selectionStart ?? value.length;
+    const digitsBeforeCursor = getMoneyDigits(
+      value.slice(0, cursorPosition),
+    ).length;
+    const formattedValue = formatMoneyDigits(value);
+    input.value = formattedValue;
+
+    if (document.activeElement === input) {
+      let nextCursorPosition = 0;
+      let digitCount = 0;
+
+      while (
+        nextCursorPosition < formattedValue.length &&
+        digitCount < digitsBeforeCursor
+      ) {
+        if (/\d/.test(formattedValue[nextCursorPosition])) {
+          digitCount += 1;
+        }
+        nextCursorPosition += 1;
+      }
+
+      while (formattedValue[nextCursorPosition] === '.') {
+        nextCursorPosition += 1;
+      }
+
+      input.setSelectionRange(nextCursorPosition, nextCursorPosition);
+    }
+  };
+  const getMoneyInputNumber = (input) =>
+    Number(getMoneyDigits(input.value) || 0);
+  const setMoneyInputValue = (input, value) => {
+    input.value = formatMoneyDigits(value);
+  };
+
+  document.querySelectorAll('[data-money-input]').forEach(formatMoneyInput);
+  document.addEventListener('input', (event) => {
+    if (event.target.matches('[data-money-input]')) {
+      formatMoneyInput(event.target);
+    }
+  });
+
   const getEffectiveSalePrice = (product, date) => {
+    if (
+      product.effectiveSalePriceDate === date &&
+      product.effectiveSalePrice !== undefined
+    ) {
+      return Number(product.effectiveSalePrice);
+    }
+
     const promotionIsActive =
       product.promotionType &&
       (!product.promotionStartDate || date >= product.promotionStartDate) &&
@@ -245,8 +298,8 @@
         const quantity = Number(
           line.querySelector('.transaction-sale-quantity').value,
         );
-        const price = Number(
-          line.querySelector('.transaction-sale-price').value,
+        const price = getMoneyInputNumber(
+          line.querySelector('.transaction-sale-price'),
         );
 
         return sum + (Number.isFinite(quantity * price)
@@ -254,7 +307,7 @@
           : 0);
       }, 0);
 
-      amountInput.value = String(total);
+      setMoneyInputValue(amountInput, total);
       return total;
     };
 
@@ -276,6 +329,8 @@
           option.dataset.costPrice = product.costPrice;
         }
         option.dataset.salePrice = product.salePrice;
+        option.dataset.effectiveSalePrice = product.effectiveSalePrice;
+        option.dataset.effectiveSalePriceDate = product.effectiveSalePriceDate;
         option.dataset.promotionType = product.promotionType || '';
         option.dataset.promotionValue = product.promotionValue;
         option.dataset.promotionStartDate = product.promotionStartDate || '';
@@ -292,6 +347,8 @@
                 getEffectiveSalePrice(
                   {
                     salePrice: option.dataset.salePrice,
+                    effectiveSalePrice: option.dataset.effectiveSalePrice,
+                    effectiveSalePriceDate: option.dataset.effectiveSalePriceDate,
                     promotionType: option.dataset.promotionType,
                     promotionValue: option.dataset.promotionValue,
                     promotionStartDate: option.dataset.promotionStartDate,
@@ -301,6 +358,7 @@
                 ),
               )
           : '';
+        formatMoneyInput(priceInput);
         priceInput.dataset.userEdited = 'false';
         updateSalesTotal();
       });
@@ -323,6 +381,7 @@
         productSelect.value = String(existingItem.productId || '');
         quantityInput.value = existingItem.quantity;
         priceInput.value = existingItem.unitPrice;
+        formatMoneyInput(priceInput);
         priceInput.dataset.userEdited = 'true';
       }
 
@@ -443,6 +502,8 @@
                 getEffectiveSalePrice(
                   {
                     salePrice: option.dataset.salePrice,
+                    effectiveSalePrice: option.dataset.effectiveSalePrice,
+                    effectiveSalePriceDate: option.dataset.effectiveSalePriceDate,
                     promotionType: option.dataset.promotionType,
                     promotionValue: option.dataset.promotionValue,
                     promotionStartDate: option.dataset.promotionStartDate,
@@ -451,6 +512,7 @@
                   dateInput.value,
                 ),
               );
+              formatMoneyInput(priceInput);
             }
           });
         updateSalesTotal();
@@ -533,6 +595,7 @@
               : transaction.type;
         updateTransactionType(transaction.category);
         amountInput.value = transaction.amount;
+        formatMoneyInput(amountInput);
         dateInput.value = transaction.transactionDate;
         documentDateInput.value = transaction.transactionDate;
         paymentStatusInput.value = transaction.paymentStatus;
@@ -658,6 +721,25 @@
     const productModalTitle = document.getElementById(
       'inventory-product-title',
     );
+    const promotionTypeInput =
+      inventoryProductForm.elements.promotionType;
+    const promotionValueInput =
+      inventoryProductForm.elements.promotionValue;
+    const updatePromotionValueInput = () => {
+      if (promotionTypeInput.value === 'fixed') {
+        promotionValueInput.dataset.moneyInput = 'true';
+        promotionValueInput.maxLength = 17;
+        formatMoneyInput(promotionValueInput);
+        return;
+      }
+
+      delete promotionValueInput.dataset.moneyInput;
+      promotionValueInput.maxLength = 3;
+      promotionValueInput.value = getMoneyDigits(promotionValueInput.value);
+    };
+
+    promotionTypeInput.addEventListener('change', updatePromotionValueInput);
+    updatePromotionValueInput();
 
     document.querySelectorAll('[data-product-create]').forEach((button) => {
       button.addEventListener('click', () => {
@@ -677,6 +759,9 @@
           : unitSelect.options[0].value;
         document.getElementById('inventory-cost-price').value = '0';
         document.getElementById('inventory-promotion-value').value = '0';
+        formatMoneyInput(inventoryProductForm.elements.costPrice);
+        formatMoneyInput(inventoryProductForm.elements.salePrice);
+        updatePromotionValueInput();
         productModalTitle.textContent = 'Thêm hàng hóa';
       });
     });
@@ -699,6 +784,9 @@
           product.promotion_start_date || '';
         inventoryProductForm.elements.promotionEndDate.value =
           product.promotion_end_date || '';
+        formatMoneyInput(inventoryProductForm.elements.costPrice);
+        formatMoneyInput(inventoryProductForm.elements.salePrice);
+        updatePromotionValueInput();
         productModalTitle.textContent = 'Chỉnh sửa hàng hóa';
       });
     });
@@ -735,6 +823,8 @@
     const getOptionProduct = (option) => ({
       costPrice: option.dataset.costPrice,
       salePrice: option.dataset.salePrice,
+      effectiveSalePrice: option.dataset.effectiveSalePrice,
+      effectiveSalePriceDate: option.dataset.effectiveSalePriceDate,
       promotionType: option.dataset.promotionType,
       promotionValue: option.dataset.promotionValue,
       promotionStartDate: option.dataset.promotionStartDate,
@@ -767,14 +857,20 @@
       const option = line.querySelector('.inventory-product-select')
         .selectedOptions[0];
       if (!option || !option.value) {
-        priceInput.value = '0';
+        setMoneyInputValue(priceInput, 0);
         priceInput.dataset.userEdited = 'false';
         return;
       }
 
-      priceInput.value = documentTypeInput.value === 'PURCHASE'
-        ? option.dataset.costPrice || '0'
-        : String(getEffectiveSalePrice(getOptionProduct(option), documentDateInput.value));
+      setMoneyInputValue(
+        priceInput,
+        documentTypeInput.value === 'PURCHASE'
+          ? option.dataset.costPrice || '0'
+          : getEffectiveSalePrice(
+              getOptionProduct(option),
+              documentDateInput.value,
+            ),
+      );
       priceInput.dataset.userEdited = 'false';
     };
 
@@ -792,6 +888,8 @@
         option.dataset.unit = product.unit;
         option.dataset.costPrice = product.costPrice;
         option.dataset.salePrice = product.salePrice;
+        option.dataset.effectiveSalePrice = product.effectiveSalePrice;
+        option.dataset.effectiveSalePriceDate = product.effectiveSalePriceDate;
         option.dataset.promotionType = product.promotionType || '';
         option.dataset.promotionValue = product.promotionValue;
         option.dataset.promotionStartDate = product.promotionStartDate || '';
@@ -1099,6 +1197,13 @@
 
     return card;
   }
+
+  document.addEventListener('submit', (event) => {
+    const form = event.target;
+    form.querySelectorAll('[data-money-input]').forEach((input) => {
+      input.value = getMoneyDigits(input.value);
+    });
+  });
 
   refreshIcons();
 })();

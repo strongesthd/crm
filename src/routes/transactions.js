@@ -10,6 +10,7 @@ const { requireRoles } = require('../middleware/auth');
 const { setFlash } = require('../middleware/flash');
 const { formatCurrency, formatDate } = require('../utils/format');
 const { createPagination } = require('../utils/pagination');
+const { getEffectiveSalePrice } = require('../utils/inventory-pricing');
 const {
   applyInventoryDocumentApproval,
   rejectInventoryDocument,
@@ -137,6 +138,7 @@ const createTransactionsRouter = (db) => {
       transactions.some(
         (transaction) => transaction.canEdit && transaction.inventory_document_id,
       );
+    const productPriceDate = new Date().toISOString().slice(0, 10);
     const productsForForms = shouldLoadInventoryProducts
       ? db
           .prepare(
@@ -147,19 +149,25 @@ const createTransactionsRouter = (db) => {
              ORDER BY name COLLATE NOCASE`,
           )
           .all()
-          .map((product) => ({
-            id: product.id,
-            sku: product.sku,
-            name: product.name,
-            unit: product.unit,
-            stockQuantity: product.stock_quantity,
-            ...(canViewInventoryCosts ? { costPrice: product.cost_price } : {}),
-            salePrice: product.sale_price,
-            promotionType: product.promotion_type,
-            promotionValue: product.promotion_value,
-            promotionStartDate: product.promotion_start_date,
-            promotionEndDate: product.promotion_end_date,
-          }))
+          .map((product) => {
+            const priceInfo = getEffectiveSalePrice(product, productPriceDate);
+
+            return {
+              id: product.id,
+              sku: product.sku,
+              name: product.name,
+              unit: product.unit,
+              stockQuantity: product.stock_quantity,
+              ...(canViewInventoryCosts ? { costPrice: product.cost_price } : {}),
+              salePrice: product.sale_price,
+              effectiveSalePrice: priceInfo.price,
+              effectiveSalePriceDate: productPriceDate,
+              promotionType: product.promotion_type,
+              promotionValue: product.promotion_value,
+              promotionStartDate: product.promotion_start_date,
+              promotionEndDate: product.promotion_end_date,
+            };
+          })
       : [];
 
     res.render('transactions', {
