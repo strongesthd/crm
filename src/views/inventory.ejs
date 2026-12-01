@@ -271,7 +271,7 @@
 <template id="inventory-line-template">
   <div class="inventory-line grid gap-3 rounded-xl border border-slate-200 p-3 sm:grid-cols-[minmax(0,1fr)_130px_180px_auto]">
     <div><label class="form-label">Hàng hóa</label><select name="productId" required class="inventory-product-select form-input"><option value="">Chọn mặt hàng</option></select></div>
-    <div><label class="form-label">Số lượng</label><input name="quantity" type="number" min="0.001" max="1000000000" step="0.001" value="1" required class="form-input"></div>
+    <div><label class="form-label">Số lượng</label><input name="quantity" type="number" min="1" max="1000000000" step="1" value="1" required class="form-input"></div>
     <div class="inventory-unit-price-container"><label class="inventory-unit-price-label form-label">Giá nhập / đơn vị</label><input name="unitPrice" type="text" inputmode="numeric" pattern="[0-9.]*" maxlength="17" data-money-input value="0" required class="inventory-unit-price form-input"></div>
     <button type="button" class="inventory-remove-line mt-6 rounded-lg px-2 text-rose-600 hover:bg-rose-50" aria-label="Xóa dòng"><i data-lucide="x" class="h-5 w-5"></i></button>
   </div>
