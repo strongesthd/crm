@@ -110,7 +110,7 @@
   <% } else { %>
     <div class="overflow-x-auto">
       <table class="data-table min-w-[760px]">
-        <thead><tr><th>Chứng từ</th><th>Ngày</th><th>Đối tác</th><th>Số mặt hàng</th><% if (canViewCosts) { %><th>Tổng tiền</th><th>Lãi gộp đơn bán</th><% } %><th>Trạng thái duyệt</th></tr></thead>
+        <thead><tr><th>Chứng từ</th><th>Ngày</th><th>Đối tác</th><th>Số mặt hàng</th><% if (canViewCosts) { %><th>Tổng tiền</th><th>Lãi gộp đơn bán</th><% } %><th>Thanh toán</th><th>Trạng thái duyệt</th></tr></thead>
         <tbody>
           <% documents.forEach((document) => { %>
             <tr>
@@ -122,9 +122,13 @@
               <td class="text-slate-600"><%= document.party_name || '—' %></td>
               <td class="text-slate-600"><%= document.line_count %></td>
               <% if (canViewCosts) { %>
-                <td class="whitespace-nowrap font-medium text-slate-700"><%= document.formattedAmount %></td>
+                <td class="whitespace-nowrap font-medium text-slate-700">
+                  <%= document.formattedAmount %>
+                  <% if (document.document_type === 'SALE' && document.total_amount > document.deposit_amount) { %><span class="mt-1 block text-xs font-normal text-amber-700">Còn phải thanh toán: <%= document.formattedRemainingAmount %></span><% } %>
+                </td>
                 <td class="whitespace-nowrap font-medium <%= document.document_type === 'SALE' && document.gross_profit_amount >= 0 ? 'text-emerald-700' : document.document_type === 'SALE' ? 'text-rose-700' : 'text-slate-400' %>"><%= document.document_type === 'SALE' ? document.formattedGrossProfit : '—' %></td>
               <% } %>
+              <td><span class="badge <%= document.paymentStatusLabel === 'Đã thanh toán' ? 'badge-paid' : 'badge-debt' %>"><%= document.paymentStatusLabel %></span></td>
               <td>
                 <span class="badge <%= document.approval_status === 'PENDING' ? 'badge-debt' : document.approval_status === 'APPROVED' ? 'badge-paid' : 'badge-neutral' %>"><%= document.approval_status === 'PENDING' ? 'Chờ duyệt' : document.approval_status === 'APPROVED' ? 'Đã duyệt' : 'Từ chối' %></span>
                 <% if (document.rejection_reason) { %><span class="mt-1 block max-w-[220px] truncate text-xs text-rose-600" title="<%= document.rejection_reason %>"><%= document.rejection_reason %></span><% } %>
@@ -250,7 +254,15 @@
         <input id="inventory-document-type" type="hidden" name="type" value="PURCHASE">
         <div class="grid gap-4 sm:grid-cols-2">
           <div><label for="inventory-document-date" class="form-label">Ngày chứng từ *</label><input id="inventory-document-date" name="date" type="date" required class="form-input"></div>
-          <div><label for="inventory-document-payment" class="form-label">Thanh toán *</label><select id="inventory-document-payment" name="paymentStatus" required class="form-input"><% paymentStatuses.forEach((status) => { %><option value="<%= status %>"><%= status %></option><% }) %></select></div>
+          <div><label for="inventory-document-payment" class="form-label">Thanh toán *</label><select id="inventory-document-payment" name="paymentStatus" required class="form-input"><% paymentStatuses.forEach((status) => { %><option value="<%= status %>"><%= status %></option><% }) %><option value="Đã đặt cọc">Đã đặt cọc</option></select></div>
+        </div>
+        <div id="inventory-deposit-container" class="hidden">
+          <label for="inventory-deposit-amount" class="form-label">Số tiền cọc (VNĐ) *</label>
+          <input id="inventory-deposit-amount" name="depositAmount" type="text" inputmode="numeric" pattern="[0-9.]*" maxlength="17" data-money-input min="1" class="form-input">
+        </div>
+        <div id="inventory-order-summary" class="hidden rounded-lg border border-slate-200 p-3 text-sm">
+          <div class="flex justify-between gap-3"><span class="text-slate-500">Tổng đơn hàng</span><strong id="inventory-order-total" class="text-slate-800">0 ₫</strong></div>
+          <div class="mt-1 flex justify-between gap-3"><span class="text-slate-500">Còn phải thanh toán</span><strong id="inventory-order-remaining" class="text-amber-700">0 ₫</strong></div>
         </div>
         <div id="inventory-supplier-container"><label for="inventory-supplier" class="form-label">Nhà cung cấp</label><input id="inventory-supplier" name="partyName" maxlength="160" class="form-input"></div>
         <div id="inventory-customer-container" class="hidden"><label for="inventory-customer" class="form-label">Khách hàng</label><select id="inventory-customer" name="customerId" class="form-input"><option value="">Không liên kết khách hàng</option><% customers.forEach((customer) => { %><option value="<%= customer.id %>"><%= customer.name %></option><% }) %></select></div>

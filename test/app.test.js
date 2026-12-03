@@ -1603,6 +1603,94 @@ test('links inventory documents to cashbook and limits cost visibility', async (
     10,
   );
 
+  const depositFields = {
+    type: 'SALE',
+    date: today,
+    partyName: 'Khách đặt cọc',
+    customerId: '',
+    paymentStatus: 'Đã đặt cọc',
+    productId: String(productId),
+    quantity: '1',
+    unitPrice: '5.000',
+  };
+  const missingDepositResponse = await postForm(
+    baseUrl,
+    '/inventory/documents',
+    managerCookie,
+    managerCsrfToken,
+    depositFields,
+  );
+  assert.equal(missingDepositResponse.status, 400);
+  const zeroDepositResponse = await postForm(
+    baseUrl,
+    '/inventory/documents',
+    managerCookie,
+    managerCsrfToken,
+    { ...depositFields, depositAmount: '0' },
+  );
+  assert.equal(zeroDepositResponse.status, 400);
+  const excessiveDepositResponse = await postForm(
+    baseUrl,
+    '/inventory/documents',
+    managerCookie,
+    managerCsrfToken,
+    { ...depositFields, depositAmount: '5001' },
+  );
+  assert.equal(excessiveDepositResponse.status, 400);
+
+  const createDepositResponse = await postForm(
+    baseUrl,
+    '/inventory/documents',
+    managerCookie,
+    managerCsrfToken,
+    { ...depositFields, depositAmount: '2.000' },
+  );
+  const depositDocument = db
+    .prepare(
+      `SELECT d.id, d.deposit_amount, d.payment_status,
+        t.amount, t.payment_status AS transaction_payment_status
+       FROM inventory_documents d
+       JOIN transactions t ON t.id = d.transaction_id
+       WHERE d.document_type = 'SALE' AND d.party_name = 'Khách đặt cọc'`,
+    )
+    .get();
+  assert.equal(createDepositResponse.status, 302);
+  assert.deepEqual(depositDocument, {
+    id: depositDocument.id,
+    deposit_amount: 2000,
+    payment_status: 'Công nợ',
+    amount: 2000,
+    transaction_payment_status: 'Đã thanh toán',
+  });
+  const updateDepositResponse = await postForm(
+    baseUrl,
+    `/inventory/documents/${depositDocument.id}`,
+    managerCookie,
+    managerCsrfToken,
+    { ...depositFields, depositAmount: '2.500' },
+  );
+  assert.equal(updateDepositResponse.status, 302);
+  assert.deepEqual(
+    db
+      .prepare(
+        `SELECT d.deposit_amount, t.amount, t.payment_status
+         FROM inventory_documents d
+         JOIN transactions t ON t.id = d.transaction_id
+         WHERE d.id = ?`,
+      )
+      .get(depositDocument.id),
+    {
+      deposit_amount: 2500,
+      amount: 2500,
+      payment_status: 'Đã thanh toán',
+    },
+  );
+  const inventoryDocumentsResponse = await fetch(
+    `${baseUrl}/inventory?tab=documents`,
+    { headers: { cookie: managerCookie } },
+  );
+  assert.match(await inventoryDocumentsResponse.text(), /Còn phải thanh toán: 2\.500/);
+
   const saleEditResponse = await postForm(
     baseUrl,
     `/inventory/documents/${saleDocument.id}`,

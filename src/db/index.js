@@ -138,6 +138,7 @@ const createDatabase = ({ adminPass, adminUser, databasePath }) => {
       party_name TEXT NOT NULL DEFAULT '',
       customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
       payment_status TEXT NOT NULL CHECK (payment_status IN ('Đã thanh toán', 'Công nợ')),
+      deposit_amount INTEGER NOT NULL DEFAULT 0 CHECK (deposit_amount >= 0),
       approval_status TEXT NOT NULL DEFAULT 'PENDING'
         CHECK (approval_status IN ('PENDING', 'APPROVED', 'REJECTED')),
       transaction_id INTEGER UNIQUE REFERENCES transactions(id) ON DELETE SET NULL,
@@ -186,6 +187,12 @@ const createDatabase = ({ adminPass, adminUser, databasePath }) => {
   `);
 
   ensureColumn(db, 'users', 'role', "TEXT NOT NULL DEFAULT 'admin'");
+  ensureColumn(
+    db,
+    'inventory_documents',
+    'deposit_amount',
+    'INTEGER NOT NULL DEFAULT 0 CHECK (deposit_amount >= 0)',
+  );
   ensureColumn(db, 'users', 'is_active', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(
     db,

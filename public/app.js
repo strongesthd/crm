@@ -273,6 +273,19 @@
     const paymentStatusInput = document.getElementById(
       'transaction-payment-status',
     );
+    const depositOption = paymentStatusInput.querySelector(
+      'option[value="Đã đặt cọc"]',
+    );
+    const depositContainer = document.getElementById(
+      'transaction-deposit-container',
+    );
+    const depositAmountInput = document.getElementById(
+      'transaction-deposit-amount',
+    );
+    const orderTotal = document.getElementById('transaction-order-total');
+    const orderRemaining = document.getElementById(
+      'transaction-order-remaining',
+    );
     const customerInput = document.getElementById('transaction-customer');
     const partyContainer = document.getElementById(
       'transaction-party-container',
@@ -308,6 +321,16 @@
       }, 0);
 
       setMoneyInputValue(amountInput, total);
+      if (orderTotal && orderRemaining) {
+        const deposit = paymentStatusInput.value === 'Đã đặt cọc'
+          ? getMoneyInputNumber(depositAmountInput)
+          : 0;
+        orderTotal.textContent = currencyFormatter.format(total);
+        orderRemaining.textContent = currencyFormatter.format(
+          Math.max(0, total - deposit),
+        );
+        depositAmountInput.max = String(total);
+      }
       return total;
     };
 
@@ -400,8 +423,21 @@
           categoryInput.value === 'Bán hàng');
       const documentType = editingDocumentType || 'SALE';
       const isPurchaseEdit = isDocumentEdit && documentType === 'PURCHASE';
+      const isDeposit = isLinkedSale &&
+        !isPurchaseEdit &&
+        paymentStatusInput.value === 'Đã đặt cọc';
 
       salesContainer.classList.toggle('hidden', !isLinkedSale);
+      depositOption.disabled = !isLinkedSale || isPurchaseEdit;
+      if (depositOption.disabled && paymentStatusInput.value === 'Đã đặt cọc') {
+        paymentStatusInput.value = 'Công nợ';
+      }
+      depositContainer.classList.toggle(
+        'hidden',
+        !(isLinkedSale && !isPurchaseEdit && paymentStatusInput.value === 'Đã đặt cọc'),
+      );
+      depositAmountInput.required = isDeposit;
+      depositAmountInput.disabled = !isLinkedSale || !isDeposit;
       typeInput.name = isLinkedSale ? '' : 'type';
       typeInput.disabled = isDocumentEdit;
       documentTypeInput.disabled = !isLinkedSale;
@@ -484,6 +520,11 @@
 
     typeInput.addEventListener('change', () => updateTransactionType());
     categoryInput.addEventListener('change', updateSalesMode);
+    paymentStatusInput.addEventListener('change', () => {
+      updateSalesMode();
+      updateSalesTotal();
+    });
+    depositAmountInput.addEventListener('input', updateSalesTotal);
     dateInput.addEventListener('change', () => {
       documentDateInput.value = dateInput.value;
       if (
@@ -536,6 +577,17 @@
         if (updateSalesTotal() < 1) {
           event.preventDefault();
           showToast('Tổng tiền đơn bán phải lớn hơn 0.', 'error');
+          return;
+        }
+
+        if (
+          paymentStatusInput.value === 'Đã đặt cọc' &&
+          (getMoneyInputNumber(depositAmountInput) < 1 ||
+            getMoneyInputNumber(depositAmountInput) >
+              getMoneyInputNumber(amountInput))
+        ) {
+          event.preventDefault();
+          showToast('Số tiền cọc phải lớn hơn 0 và không vượt quá tổng đơn hàng.', 'error');
         }
       }
     });
@@ -599,6 +651,9 @@
         dateInput.value = transaction.transactionDate;
         documentDateInput.value = transaction.transactionDate;
         paymentStatusInput.value = transaction.paymentStatus;
+        depositAmountInput.value = transaction.inventoryDepositAmount || '';
+        formatMoneyInput(depositAmountInput);
+        updateSalesMode();
         customerInput.value =
           transaction.type === 'THU' ? transaction.customerId ?? '' : '';
         descriptionInput.value = transaction.description;
@@ -816,6 +871,20 @@
       'inventory-customer-container',
     );
     const documentHelp = document.getElementById('inventory-document-help');
+    const paymentStatusInput = document.getElementById(
+      'inventory-document-payment',
+    );
+    const depositContainer = document.getElementById(
+      'inventory-deposit-container',
+    );
+    const depositAmountInput = document.getElementById(
+      'inventory-deposit-amount',
+    );
+    const orderSummary = document.getElementById('inventory-order-summary');
+    const orderTotal = document.getElementById('inventory-order-total');
+    const orderRemaining = document.getElementById(
+      'inventory-order-remaining',
+    );
     const linesContainer = document.getElementById('inventory-lines');
     const lineTemplate = document.getElementById('inventory-line-template');
     const products = JSON.parse(inventoryDocumentModal.dataset.products);
@@ -899,13 +968,21 @@
 
       line
         .querySelector('.inventory-remove-line')
-        .addEventListener('click', () => line.remove());
+        .addEventListener('click', () => {
+          line.remove();
+          updateInventoryOrderSummary();
+        });
       productSelect.addEventListener('change', () => {
         updateInventoryLinePrice(line, true);
+        updateInventoryOrderSummary();
       });
       priceInput.addEventListener('input', () => {
         priceInput.dataset.userEdited = 'true';
+        updateInventoryOrderSummary();
       });
+      line
+        .querySelector('[name="quantity"]')
+        .addEventListener('input', updateInventoryOrderSummary);
       linesContainer.append(line);
       refreshIcons();
       updateInventoryProductOptionLabels();
@@ -914,6 +991,9 @@
 
     const updateInventoryDocumentType = () => {
       const isPurchase = documentTypeInput.value === 'PURCHASE';
+      const depositOption = paymentStatusInput.querySelector(
+        'option[value="Đã đặt cọc"]',
+      );
 
       documentTitle.textContent = isPurchase
         ? 'Lập phiếu nhập kho'
@@ -923,6 +1003,14 @@
       documentHelp.textContent = isPurchase
         ? 'Tổng giá nhập sẽ tự tạo phiếu chi chờ Quản lý duyệt. Tồn kho và giá vốn bình quân chỉ cập nhật sau khi duyệt.'
         : 'Giá bán hiện tại (đã áp khuyến mại) được điền sẵn và có thể chỉnh sửa. Phiếu thu chờ Quản lý duyệt; tồn kho chỉ trừ sau khi duyệt.';
+      depositOption.disabled = isPurchase;
+      if (isPurchase && paymentStatusInput.value === 'Đã đặt cọc') {
+        paymentStatusInput.value = 'Đã thanh toán';
+      }
+      const isDeposit = !isPurchase && paymentStatusInput.value === 'Đã đặt cọc';
+      depositContainer.classList.toggle('hidden', !isDeposit);
+      depositAmountInput.required = isDeposit;
+      orderSummary.classList.toggle('hidden', isPurchase);
 
       linesContainer.querySelectorAll('.inventory-line').forEach((line) => {
         const priceLabel = line.querySelector('.inventory-unit-price-label');
@@ -935,6 +1023,30 @@
         priceInput.disabled = false;
         updateInventoryLinePrice(line);
       });
+      updateInventoryOrderSummary();
+    };
+
+    const updateInventoryOrderSummary = () => {
+      const total = Array.from(
+        linesContainer.querySelectorAll('.inventory-line'),
+      ).reduce((sum, line) => {
+        const quantity = Number(line.querySelector('[name="quantity"]').value);
+        const price = getMoneyInputNumber(
+          line.querySelector('.inventory-unit-price'),
+        );
+        return sum + (Number.isFinite(quantity * price)
+          ? Math.round(quantity * price)
+          : 0);
+      }, 0);
+      const deposit = paymentStatusInput.value === 'Đã đặt cọc'
+        ? getMoneyInputNumber(depositAmountInput)
+        : 0;
+
+      orderTotal.textContent = currencyFormatter.format(total);
+      orderRemaining.textContent = currencyFormatter.format(
+        Math.max(0, total - deposit),
+      );
+      return total;
     };
 
     document.querySelectorAll('[data-document-type]').forEach((button) => {
@@ -950,6 +1062,8 @@
     document
       .getElementById('inventory-add-line')
       .addEventListener('click', addInventoryLine);
+    paymentStatusInput.addEventListener('change', updateInventoryDocumentType);
+    depositAmountInput.addEventListener('input', updateInventoryOrderSummary);
     documentTypeInput.addEventListener('change', () => {
       linesContainer
         .querySelectorAll('.inventory-unit-price')
@@ -963,6 +1077,7 @@
       linesContainer
         .querySelectorAll('.inventory-line')
         .forEach((line) => updateInventoryLinePrice(line));
+      updateInventoryOrderSummary();
     });
     inventoryDocumentForm.addEventListener('submit', (event) => {
       const selectedProducts = Array.from(
@@ -972,6 +1087,18 @@
       if (new Set(selectedProducts).size !== selectedProducts.length) {
         event.preventDefault();
         showToast('Một hàng hóa chỉ được chọn một lần trong cùng chứng từ.', 'error');
+        return;
+      }
+
+      const total = updateInventoryOrderSummary();
+      if (
+        documentTypeInput.value === 'SALE' &&
+        paymentStatusInput.value === 'Đã đặt cọc' &&
+        (getMoneyInputNumber(depositAmountInput) < 1 ||
+          getMoneyInputNumber(depositAmountInput) > total)
+      ) {
+        event.preventDefault();
+        showToast('Số tiền cọc phải lớn hơn 0 và không vượt quá tổng đơn hàng.', 'error');
       }
     });
   }

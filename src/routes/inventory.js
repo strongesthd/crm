@@ -94,7 +94,7 @@ const createInventoryRouter = (db) => {
     const documents = db
       .prepare(
         `SELECT d.id, d.document_type, d.document_date, d.party_name,
-          d.payment_status, d.approval_status, d.rejection_reason,
+          d.payment_status, d.deposit_amount, d.approval_status, d.rejection_reason,
           u.full_name AS creator_name,
           COUNT(i.id) AS line_count,
           ${canManageInventory
@@ -123,6 +123,16 @@ const createInventoryRouter = (db) => {
         formattedGrossProfit: canManageInventory
           ? formatCurrency(document.gross_profit_amount)
           : null,
+        formattedRemainingAmount: canManageInventory
+          ? formatCurrency(
+              Math.max(
+                0,
+                document.total_amount - (document.deposit_amount || 0),
+              ),
+            )
+          : null,
+        paymentStatusLabel:
+          document.deposit_amount > 0 ? 'Đã đặt cọc' : document.payment_status,
       }));
 
     const customers = isSale
@@ -414,8 +424,8 @@ const createInventoryRouter = (db) => {
             .prepare(
               `INSERT INTO inventory_documents
                 (document_type, document_date, party_name, customer_id,
-                 payment_status, created_by)
-               VALUES (?, ?, ?, ?, ?, ?)`,
+                 payment_status, deposit_amount, created_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`,
             )
             .run(
               document.type,
@@ -423,6 +433,7 @@ const createInventoryRouter = (db) => {
               document.partyName,
               document.customerId,
               document.paymentStatus,
+              document.depositAmount,
               req.currentUser.id,
             ).lastInsertRowid,
         );
@@ -454,6 +465,9 @@ const createInventoryRouter = (db) => {
         if (!Number.isSafeInteger(totalAmount) || totalAmount < 1 || totalAmount > MAX_AMOUNT) {
           throw createHttpError(400, 'Tổng tiền chứng từ phải là số nguyên dương hợp lệ.');
         }
+        if (document.depositAmount > totalAmount) {
+          throw createHttpError(400, 'Số tiền đặt cọc không được lớn hơn tổng tiền đơn hàng.');
+        }
 
         const enteredDescription =
           typeof req.body.description === 'string'
@@ -476,11 +490,13 @@ const createInventoryRouter = (db) => {
             )
             .run(
               document.type === 'PURCHASE' ? 'CHI' : 'THU',
-              totalAmount,
+              document.depositAmount || totalAmount,
               document.type === 'PURCHASE' ? 'Nhập hàng' : 'Bán hàng',
               description,
               document.date,
-              document.paymentStatus,
+              document.depositAmount > 0
+                ? 'Đã thanh toán'
+                : document.paymentStatus,
               document.customerId,
               req.currentUser.id,
             ).lastInsertRowid,
@@ -595,6 +611,9 @@ const createInventoryRouter = (db) => {
           'Tổng tiền chứng từ phải là số nguyên dương hợp lệ.',
         );
       }
+      if (document.depositAmount > totalAmount) {
+        throw createHttpError(400, 'Số tiền đặt cọc không được lớn hơn tổng tiền đơn hàng.');
+      }
 
       const updateDocument = db.transaction(() => {
         validateAvailableStock(db, document, documentId);
@@ -602,7 +621,8 @@ const createInventoryRouter = (db) => {
           .prepare(
             `UPDATE inventory_documents
              SET document_date = ?, party_name = ?, customer_id = ?,
-               payment_status = ?, reviewed_by = NULL, rejection_reason = ''
+               payment_status = ?, deposit_amount = ?,
+               reviewed_by = NULL, rejection_reason = ''
              WHERE id = ? AND approval_status = 'PENDING'`,
           )
           .run(
@@ -610,6 +630,7 @@ const createInventoryRouter = (db) => {
             document.partyName,
             document.customerId,
             document.paymentStatus,
+            document.depositAmount,
             documentId,
           );
         if (documentResult.changes === 0) {
@@ -650,11 +671,13 @@ const createInventoryRouter = (db) => {
           )
           .run(
             document.type === 'PURCHASE' ? 'CHI' : 'THU',
-            totalAmount,
+            document.depositAmount || totalAmount,
             document.type === 'PURCHASE' ? 'Nhập hàng' : 'Bán hàng',
             description,
             document.date,
-            document.paymentStatus,
+            document.depositAmount > 0
+              ? 'Đã thanh toán'
+              : document.paymentStatus,
             document.customerId,
             existingDocument.transaction_id,
           );
@@ -756,8 +779,13 @@ const readDocument = (body, db) => {
   const date = typeof body.date === 'string' ? body.date : '';
   let partyName =
     typeof body.partyName === 'string' ? body.partyName.trim().slice(0, 160) : '';
-  const paymentStatus =
+  const paymentStatusChoice =
     typeof body.paymentStatus === 'string' ? body.paymentStatus : '';
+  const isDeposit = paymentStatusChoice === 'Đã đặt cọc';
+  const paymentStatus = isDeposit ? 'Công nợ' : paymentStatusChoice;
+  const depositAmount = isDeposit
+    ? readFormattedInteger(body.depositAmount, 'Số tiền đặt cọc', 1)
+    : 0;
   const customerIdText =
     typeof body.customerId === 'string' ? body.customerId.trim() : '';
   const customerId = customerIdText ? Number(customerIdText) : null;
@@ -773,7 +801,10 @@ const readDocument = (body, db) => {
     throw createHttpError(400, 'Ngày chứng từ chưa đúng định dạng.');
   }
 
-  if (!PAYMENT_STATUSES.includes(paymentStatus)) {
+  if (
+    !PAYMENT_STATUSES.includes(paymentStatus) ||
+    (isDeposit && type !== 'SALE')
+  ) {
     throw createHttpError(400, 'Trạng thái thanh toán không hợp lệ.');
   }
 
@@ -802,7 +833,7 @@ const readDocument = (body, db) => {
   const items = productIds.map((idText, index) => {
     const productId = Number(idText);
     const quantity = Number(quantities[index]);
-    const unitPriceInput = Number(unitPrices[index]);
+    const unitPriceInput = unitPrices[index];
 
     if (
       !Number.isSafeInteger(productId) ||
@@ -837,7 +868,7 @@ const readDocument = (body, db) => {
     }
 
     if (type === 'PURCHASE') {
-      const unitPrice = readInteger(String(unitPriceInput), 'Giá nhập', 0);
+      const unitPrice = readFormattedInteger(unitPriceInput, 'Giá nhập', 0);
 
       return {
         discountPerUnit: 0,
@@ -848,11 +879,7 @@ const readDocument = (body, db) => {
       };
     }
 
-    const unitPrice = readInteger(
-      String(unitPriceInput),
-      'Giá bán',
-      0,
-    );
+    const unitPrice = readFormattedInteger(unitPriceInput, 'Giá bán', 0);
 
     return {
       discountPerUnit: 0,
@@ -866,6 +893,7 @@ const readDocument = (body, db) => {
   return {
     customerId: type === 'SALE' ? customerId : null,
     date,
+    depositAmount,
     items,
     partyName,
     paymentStatus,
@@ -934,6 +962,16 @@ const readInteger = (value, label, minimum) => {
   }
 
   return number;
+};
+
+const readFormattedInteger = (value, label, minimum) => {
+  const text = typeof value === 'string' ? value.trim() : '';
+
+  if (!/^(?:\d+|\d{1,3}(?:\.\d{3})+)$/.test(text)) {
+    throw createHttpError(400, `${label} phải là số nguyên hợp lệ.`);
+  }
+
+  return readInteger(text.replace(/\./g, ''), label, minimum);
 };
 
 const readOptionalDate = (value) => {

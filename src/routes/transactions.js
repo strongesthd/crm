@@ -49,7 +49,8 @@ const createTransactionsRouter = (db) => {
           inventory.id AS inventory_document_id,
           inventory.approval_status AS inventory_approval_status,
           inventory.document_type AS inventory_document_type,
-          inventory.party_name AS inventory_party_name
+          inventory.party_name AS inventory_party_name,
+          inventory.deposit_amount AS inventory_deposit_amount
          FROM transactions t
          LEFT JOIN customers c ON c.id = t.customer_id
          LEFT JOIN users creator ON creator.id = t.created_by
@@ -96,7 +97,10 @@ const createTransactionsRouter = (db) => {
             category: transaction.category,
             description: transaction.description,
             transactionDate: transaction.transaction_date,
-            paymentStatus: transaction.payment_status,
+            paymentStatus:
+              transaction.inventory_deposit_amount > 0
+                ? 'Đã đặt cọc'
+                : transaction.payment_status,
             approvalStatus: transaction.approval_status,
             customerId: transaction.customer_id,
             ...(canEdit && transaction.inventory_document_id
@@ -104,6 +108,7 @@ const createTransactionsRouter = (db) => {
                   inventoryDocumentId: transaction.inventory_document_id,
                   inventoryDocumentType: transaction.inventory_document_type,
                   inventoryPartyName: transaction.inventory_party_name,
+                  inventoryDepositAmount: transaction.inventory_deposit_amount,
                   inventoryItems,
                 }
               : {}),
