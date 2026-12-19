@@ -25,6 +25,9 @@ const createTransactionsRouter = (db) => {
       req.currentUser.role === 'accountant' ||
       req.currentUser.role === 'manager';
     const filters = readFilters(req.query);
+    if (!filters.type) {
+      filters.type = 'THU';
+    }
     const { conditions, parameters } = buildConditions(
       filters,
       req.currentUser,
@@ -50,12 +53,15 @@ const createTransactionsRouter = (db) => {
           inventory.approval_status AS inventory_approval_status,
           inventory.document_type AS inventory_document_type,
           inventory.party_name AS inventory_party_name,
-          inventory.deposit_amount AS inventory_deposit_amount
+          inventory.deposit_amount AS inventory_deposit_amount,
+          inventory.warehouse_id AS inventory_warehouse_id,
+          warehouse.name AS inventory_warehouse_name
          FROM transactions t
          LEFT JOIN customers c ON c.id = t.customer_id
          LEFT JOIN users creator ON creator.id = t.created_by
          LEFT JOIN users reviewer ON reviewer.id = t.reviewed_by
          LEFT JOIN inventory_documents inventory ON inventory.transaction_id = t.id
+         LEFT JOIN warehouses warehouse ON warehouse.id = inventory.warehouse_id
          ${conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''}
          ORDER BY t.transaction_date DESC, t.id DESC
          LIMIT ? OFFSET ?`,
@@ -108,6 +114,8 @@ const createTransactionsRouter = (db) => {
                   inventoryDocumentId: transaction.inventory_document_id,
                   inventoryDocumentType: transaction.inventory_document_type,
                   inventoryPartyName: transaction.inventory_party_name,
+                  inventoryWarehouseId: transaction.inventory_warehouse_id,
+                  inventoryWarehouseName: transaction.inventory_warehouse_name,
                   inventoryDepositAmount: transaction.inventory_deposit_amount,
                   inventoryItems,
                 }
@@ -145,35 +153,63 @@ const createTransactionsRouter = (db) => {
       );
     const productPriceDate = new Date().toISOString().slice(0, 10);
     const productsForForms = shouldLoadInventoryProducts
-      ? db
-          .prepare(
-            `SELECT id, sku, name, unit, stock_quantity, cost_price, sale_price,
-              promotion_type, promotion_value, promotion_start_date,
-              promotion_end_date
-             FROM products WHERE is_active = 1
-             ORDER BY name COLLATE NOCASE`,
-          )
-          .all()
-          .map((product) => {
-            const priceInfo = getEffectiveSalePrice(product, productPriceDate);
+      ? (() => {
+          const warehouseStocks = new Map();
+          for (const stock of db
+            .prepare(
+              `SELECT product_id, warehouse_id, quantity
+               FROM product_warehouse_stock`,
+            )
+            .all()) {
+            const stocks = warehouseStocks.get(stock.product_id) || {};
+            stocks[stock.warehouse_id] = stock.quantity;
+            warehouseStocks.set(stock.product_id, stocks);
+          }
 
-            return {
-              id: product.id,
-              sku: product.sku,
-              name: product.name,
-              unit: product.unit,
-              stockQuantity: product.stock_quantity,
-              ...(canViewInventoryCosts ? { costPrice: product.cost_price } : {}),
-              salePrice: product.sale_price,
-              effectiveSalePrice: priceInfo.price,
-              effectiveSalePriceDate: productPriceDate,
-              promotionType: product.promotion_type,
-              promotionValue: product.promotion_value,
-              promotionStartDate: product.promotion_start_date,
-              promotionEndDate: product.promotion_end_date,
-            };
-          })
+          return db
+            .prepare(
+              `SELECT id, sku, name, unit, stock_quantity, cost_price, sale_price,
+                promotion_type, promotion_value, promotion_start_date,
+                promotion_end_date
+               FROM products WHERE is_active = 1
+               ORDER BY name COLLATE NOCASE`,
+            )
+            .all()
+            .map((product) => {
+              const priceInfo = getEffectiveSalePrice(product, productPriceDate);
+
+              return {
+                id: product.id,
+                sku: product.sku,
+                name: product.name,
+                unit: product.unit,
+                stockQuantity: product.stock_quantity,
+                warehouseStocks: warehouseStocks.get(product.id) || {},
+                ...(canViewInventoryCosts ? { costPrice: product.cost_price } : {}),
+                salePrice: product.sale_price,
+                effectiveSalePrice: priceInfo.price,
+                effectiveSalePriceDate: productPriceDate,
+                promotionType: product.promotion_type,
+                promotionValue: product.promotion_value,
+                promotionStartDate: product.promotion_start_date,
+                promotionEndDate: product.promotion_end_date,
+              };
+            });
+        })()
       : [];
+    const warehouses = db
+      .prepare('SELECT id, name FROM warehouses ORDER BY id')
+      .all();
+    const transactionTabUrl = (type) => {
+      const query = new URLSearchParams({ type });
+      for (const [key, value] of Object.entries(filters)) {
+        if (key !== 'type' && value) {
+          query.set(key, value);
+        }
+      }
+
+      return `/transactions?${query.toString()}`;
+    };
 
     res.render('transactions', {
       title: 'Thu - Chi',
@@ -189,6 +225,12 @@ const createTransactionsRouter = (db) => {
       paymentStatuses: PAYMENT_STATUSES,
       categoriesByType: TRANSACTION_CATEGORIES_BY_TYPE,
       productsForForms,
+      warehouses,
+      transactionTabUrls: {
+        THU: transactionTabUrl('THU'),
+        CHI: transactionTabUrl('CHI'),
+      },
+      autoApproveIncome: req.currentUser.role === 'accountant',
       canCreateInventorySales,
       approvalStatuses: APPROVAL_STATUSES,
       canApproveTransactions: req.currentUser.role === 'manager',
@@ -283,11 +325,13 @@ const createTransactionsRouter = (db) => {
       );
     }
 
+    const autoApprove = req.currentUser.role === 'accountant' &&
+      transaction.type === 'THU';
     db.prepare(
       `INSERT INTO transactions
         (type, amount, category, description, transaction_date, payment_status,
-         customer_id, approval_status, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)`,
+         customer_id, approval_status, created_by, reviewed_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       transaction.type,
       transaction.amount,
@@ -296,10 +340,18 @@ const createTransactionsRouter = (db) => {
       transaction.transactionDate,
       transaction.paymentStatus,
       transaction.customerId,
+      autoApprove ? 'APPROVED' : 'PENDING',
       req.currentUser.id,
+      autoApprove ? req.currentUser.id : null,
     );
 
-    setFlash(req, 'success', 'Đã tạo phiếu và gửi chờ duyệt.');
+    setFlash(
+      req,
+      'success',
+      autoApprove
+        ? 'Đã ghi nhận và tự động duyệt phiếu thu.'
+        : 'Đã tạo phiếu và gửi chờ duyệt.',
+    );
     res.redirect('/transactions');
   });
 
@@ -332,12 +384,14 @@ const createTransactionsRouter = (db) => {
     }
 
     const transaction = readTransaction(req.body, db, req.currentUser);
+    const autoApprove = req.currentUser.role === 'accountant' &&
+      transaction.type === 'THU';
     const result = db
       .prepare(
         `UPDATE transactions
          SET type = ?, amount = ?, category = ?, description = ?,
            transaction_date = ?, payment_status = ?, customer_id = ?,
-           approval_status = 'PENDING', reviewed_by = NULL, rejection_reason = ''
+           approval_status = ?, reviewed_by = ?, rejection_reason = ''
          WHERE id = ?`,
       )
       .run(
@@ -348,6 +402,8 @@ const createTransactionsRouter = (db) => {
         transaction.transactionDate,
         transaction.paymentStatus,
         transaction.customerId,
+        autoApprove ? 'APPROVED' : 'PENDING',
+        autoApprove ? req.currentUser.id : null,
         transactionId,
       );
 
@@ -355,7 +411,13 @@ const createTransactionsRouter = (db) => {
       throw createHttpError(404, 'Không tìm thấy giao dịch cần chỉnh sửa.');
     }
 
-    setFlash(req, 'success', 'Đã cập nhật phiếu và chuyển về trạng thái chờ duyệt.');
+    setFlash(
+      req,
+      'success',
+      autoApprove
+        ? 'Đã cập nhật và tự động duyệt phiếu thu.'
+        : 'Đã cập nhật phiếu và chuyển về trạng thái chờ duyệt.',
+    );
     res.redirect('/transactions');
   });
 

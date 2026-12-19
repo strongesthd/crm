@@ -439,9 +439,9 @@ test('enforces staff permissions and the transaction approval workflow', async (
     '/transactions',
   );
   const transactionFields = {
-    type: 'THU',
+    type: 'CHI',
     amount: '1234',
-    category: 'Dịch vụ',
+    category: 'Văn phòng',
     description: 'Phiếu chờ duyệt',
     transactionDate: new Date().toISOString().slice(0, 10),
     paymentStatus: 'Công nợ',
@@ -496,10 +496,47 @@ test('enforces staff permissions and the transaction approval workflow', async (
     accountantId,
   );
 
-  const pendingTransactionsPage = await fetch(`${baseUrl}/transactions`, {
+  const receiptFields = {
+    ...transactionFields,
+    type: 'THU',
+    category: 'Dịch vụ',
+    description: 'Phiếu thu kế toán tự duyệt',
+  };
+  const receiptResponse = await postForm(
+    baseUrl,
+    '/transactions',
+    accountantCookie,
+    accountantCsrfToken,
+    receiptFields,
+  );
+  const receipt = db
+    .prepare(
+      `SELECT approval_status, reviewed_by
+       FROM transactions WHERE description = ?`,
+    )
+    .get(receiptFields.description);
+
+  assert.equal(receiptResponse.status, 302);
+  assert.deepEqual(receipt, {
+    approval_status: 'APPROVED',
+    reviewed_by: accountantId,
+  });
+  const receiptTransactionsPage = await fetch(
+    `${baseUrl}/transactions?type=THU`,
+    { headers: { cookie: accountantCookie } },
+  );
+  const receiptTransactionsHtml = await receiptTransactionsPage.text();
+  assert.match(receiptTransactionsHtml, /id="transactions-income-tab"[^>]*aria-selected="true"/);
+  assert.match(receiptTransactionsHtml, /Phiếu thu kế toán tự duyệt/);
+  assert.doesNotMatch(receiptTransactionsHtml, /Phiếu chờ duyệt/);
+
+  const pendingTransactionsPage = await fetch(`${baseUrl}/transactions?type=CHI`, {
     headers: { cookie: accountantCookie },
   });
   const pendingTransactionsHtml = await pendingTransactionsPage.text();
+  assert.match(pendingTransactionsHtml, /id="transactions-expense-tab"[^>]*aria-selected="true"/);
+  assert.match(pendingTransactionsHtml, /Phiếu chờ duyệt/);
+  assert.doesNotMatch(pendingTransactionsHtml, /Phiếu thu kế toán tự duyệt/);
   assert.match(
     pendingTransactionsHtml,
     new RegExp(`aria-label="Xóa phiếu #${pendingTransaction.id}"`),
@@ -527,7 +564,7 @@ test('enforces staff permissions and the transaction approval workflow', async (
     '/transactions',
   );
   const cashierTransactionsResponse = await fetch(
-    `${baseUrl}/transactions`,
+    `${baseUrl}/transactions?type=CHI`,
     { headers: { cookie: cashierCookie } },
   );
   const cashierTransactionsHtml = await cashierTransactionsResponse.text();
@@ -604,7 +641,7 @@ test('enforces staff permissions and the transaction approval workflow', async (
     .prepare('SELECT id FROM transactions WHERE description = ?')
     .get(selfApproveFields.description);
   const cashierListingWithOwnTransaction = await fetch(
-    `${baseUrl}/transactions`,
+    `${baseUrl}/transactions?type=CHI`,
     { headers: { cookie: cashierCookie } },
   );
   const cashierListingWithOwnTransactionHtml =
@@ -1182,6 +1219,9 @@ test('links inventory documents to cashbook and limits cost visibility', async (
     'inventory.accountant',
     accountantPassword,
   );
+  const accountantId = db
+    .prepare("SELECT id FROM users WHERE username = 'inventory.accountant'")
+    .get().id;
   const accountantCsrfToken = await getCsrfToken(
     baseUrl,
     accountantCookie,
@@ -1342,6 +1382,22 @@ test('links inventory documents to cashbook and limits cost visibility', async (
     .prepare("SELECT id, sku FROM products WHERE name = 'Sản phẩm kiểm tra tồn'")
     .get();
   const productId = createdProduct.id;
+  const missingWarehouseResponse = await postForm(
+    baseUrl,
+    '/inventory/documents',
+    managerCookie,
+    managerCsrfToken,
+    {
+      type: 'PURCHASE',
+      date: today,
+      partyName: 'Phiếu thiếu kho',
+      paymentStatus: 'Đã thanh toán',
+      productId: String(productId),
+      quantity: '1',
+      unitPrice: '1000',
+    },
+  );
+  assert.equal(missingWarehouseResponse.status, 400);
   assert.match(createdProduct.sku, /^TRIAPK\d{4}$/);
   assert.notEqual(createdProduct.sku, 'MANUAL-SKU-SHOULD-BE-IGNORED');
   const cashbookResponse = await fetch(`${baseUrl}/transactions`, {
@@ -1437,6 +1493,7 @@ test('links inventory documents to cashbook and limits cost visibility', async (
     {
       type: 'PURCHASE',
       date: today,
+      warehouseId: '1',
       partyName: 'Nhà cung cấp từ chối',
       paymentStatus: 'Đã thanh toán',
       productId: String(productId),
@@ -1477,6 +1534,7 @@ test('links inventory documents to cashbook and limits cost visibility', async (
     {
       type: 'PURCHASE',
       date: today,
+      warehouseId: '1',
       partyName: 'Nhà cung cấp kiểm thử',
       paymentStatus: 'Đã thanh toán',
       productId: String(productId),
@@ -1517,6 +1575,7 @@ test('links inventory documents to cashbook and limits cost visibility', async (
     {
       type: 'PURCHASE',
       date: today,
+      warehouseId: '1',
       partyName: 'Nhà cung cấp đã cập nhật',
       paymentStatus: 'Đã thanh toán',
       productId: String(productId),
@@ -1556,6 +1615,79 @@ test('links inventory documents to cashbook and limits cost visibility', async (
     { stock_quantity: 10, cost_price: 1000 },
   );
 
+  const accountantSaleProductId = Number(
+    db
+      .prepare(
+        `INSERT INTO products
+          (sku, name, category, unit, cost_price, sale_price, stock_quantity)
+         VALUES ('ACCOUNTANT-SALE-001', 'Hàng bán tự duyệt', 'Khác', 'Cái',
+           100, 200, 2)`,
+      )
+      .run().lastInsertRowid,
+  );
+  db.prepare(
+    `INSERT INTO product_warehouse_stock (product_id, warehouse_id, quantity)
+     VALUES (?, 1, 2), (?, 2, 0)`,
+  ).run(accountantSaleProductId, accountantSaleProductId);
+  const accountantSaleResponse = await postForm(
+    baseUrl,
+    '/inventory/documents',
+    accountantCookie,
+    accountantCsrfToken,
+    {
+      type: 'SALE',
+      date: today,
+      warehouseId: '1',
+      paymentStatus: 'Đã thanh toán',
+      productId: String(accountantSaleProductId),
+      quantity: '2',
+      unitPrice: '200',
+    },
+  );
+  assert.equal(accountantSaleResponse.status, 302);
+  assert.deepEqual(
+    db
+      .prepare(
+        `SELECT t.approval_status AS transaction_status, t.reviewed_by,
+          d.approval_status AS document_status, p.stock_quantity,
+          s.quantity AS warehouse_quantity
+         FROM transactions t
+         JOIN inventory_documents d ON d.transaction_id = t.id
+         JOIN products p ON p.id = ?
+         JOIN product_warehouse_stock s ON s.product_id = p.id AND s.warehouse_id = 1
+         WHERE d.document_type = 'SALE' AND d.created_by = ?
+         ORDER BY d.id DESC LIMIT 1`,
+      )
+      .get(accountantSaleProductId, accountantId),
+    {
+      transaction_status: 'APPROVED',
+      reviewed_by: accountantId,
+      document_status: 'APPROVED',
+      stock_quantity: 0,
+      warehouse_quantity: 0,
+    },
+  );
+
+  const secondWarehouseId = db
+    .prepare("SELECT id FROM warehouses WHERE name = 'Kho TP HCM'")
+    .get().id;
+  const saleWithoutLocalStockResponse = await postForm(
+    baseUrl,
+    '/inventory/documents',
+    managerCookie,
+    managerCsrfToken,
+    {
+      type: 'SALE',
+      date: today,
+      warehouseId: String(secondWarehouseId),
+      paymentStatus: 'Đã thanh toán',
+      productId: String(productId),
+      quantity: '1',
+      unitPrice: '500',
+    },
+  );
+  assert.equal(saleWithoutLocalStockResponse.status, 409);
+
   const saleResponse = await postForm(
     baseUrl,
     '/inventory/documents',
@@ -1564,6 +1696,7 @@ test('links inventory documents to cashbook and limits cost visibility', async (
     {
       type: 'SALE',
       date: today,
+      warehouseId: '1',
       partyName: 'Khách mua thử',
       customerId: '',
       paymentStatus: 'Công nợ',
@@ -1606,6 +1739,7 @@ test('links inventory documents to cashbook and limits cost visibility', async (
   const depositFields = {
     type: 'SALE',
     date: today,
+    warehouseId: '1',
     partyName: 'Khách đặt cọc',
     customerId: '',
     paymentStatus: 'Đã đặt cọc',
@@ -1699,6 +1833,7 @@ test('links inventory documents to cashbook and limits cost visibility', async (
     {
       type: 'SALE',
       date: today,
+      warehouseId: '1',
       partyName: 'Khách mua thử',
       paymentStatus: 'Công nợ',
       productId: String(productId),
@@ -1711,7 +1846,8 @@ test('links inventory documents to cashbook and limits cost visibility', async (
   assert.deepEqual(
     db
       .prepare(
-        `SELECT t.amount, t.description, d.approval_status,
+        `SELECT t.amount, t.description, t.approval_status AS transaction_approval_status,
+          d.approval_status,
           i.unit_price, i.discount_per_unit
          FROM transactions t
          JOIN inventory_documents d ON d.transaction_id = t.id
@@ -1722,7 +1858,8 @@ test('links inventory documents to cashbook and limits cost visibility', async (
     {
       amount: 1200,
       description: 'Đơn bán đã chỉnh sửa',
-      approval_status: 'PENDING',
+      transaction_approval_status: 'APPROVED',
+      approval_status: 'APPROVED',
       unit_price: 600,
       discount_per_unit: 0,
     },
@@ -1730,15 +1867,15 @@ test('links inventory documents to cashbook and limits cost visibility', async (
   assert.equal(
     db.prepare('SELECT stock_quantity FROM products WHERE id = ?')
       .get(productId).stock_quantity,
-    10,
+    8,
   );
 
   const pendingSaleCashbookResponse = await fetch(
-    `${baseUrl}/transactions`,
+    `${baseUrl}/transactions?type=THU`,
     { headers: { cookie: accountantCookie } },
   );
   const pendingSaleCashbookHtml = await pendingSaleCashbookResponse.text();
-  assert.match(
+  assert.doesNotMatch(
     pendingSaleCashbookHtml,
     new RegExp(`aria-label="Sửa phiếu #${saleDocument.transaction_id}"`),
   );
@@ -1751,6 +1888,7 @@ test('links inventory documents to cashbook and limits cost visibility', async (
     {
       type: 'SALE',
       date: today,
+      warehouseId: '1',
       partyName: 'Đơn vượt tồn',
       paymentStatus: 'Đã thanh toán',
       productId: String(productId),
@@ -1794,7 +1932,7 @@ test('links inventory documents to cashbook and limits cost visibility', async (
 
   assert.equal(cashierInventoryResponse.status, 200);
   assert.match(cashierInventoryHtml, /Sản phẩm kiểm tra tồn/);
-  assert.match(cashierInventoryHtml, /10 Bộ/);
+  assert.match(cashierInventoryHtml, /8 Bộ/);
   assert.doesNotMatch(
     cashierInventoryHtml,
     /Giá vốn|Lãi gộp|Giá trị tồn|1\.000 ₫|10\.000 ₫/,
@@ -1819,7 +1957,7 @@ test('links inventory documents to cashbook and limits cost visibility', async (
   assert.equal(cashierDocumentResponse.status, 403);
 
   const cashierTransactionsResponse = await fetch(
-    `${baseUrl}/transactions`,
+    `${baseUrl}/transactions?type=CHI`,
     { headers: { cookie: cashierCookie } },
   );
   const cashierTransactionsHtml = await cashierTransactionsResponse.text();
@@ -1873,7 +2011,7 @@ test('links inventory documents to cashbook and limits cost visibility', async (
     )
     .get(saleDocument.id);
 
-  assert.equal(approveSaleResponse.status, 302);
+  assert.equal(approveSaleResponse.status, 409);
   assert.deepEqual(approvedSale, {
     approval_status: 'APPROVED',
     transaction_status: 'APPROVED',
@@ -1934,6 +2072,7 @@ test('links inventory documents to cashbook and limits cost visibility', async (
     {
       type: 'SALE',
       date: today,
+      warehouseId: '1',
       paymentStatus: 'Công nợ',
       productId: String(productId),
       quantity: '2',
@@ -1944,6 +2083,66 @@ test('links inventory documents to cashbook and limits cost visibility', async (
   assert.equal(linkedTransactionEditResponse.status, 403);
   assert.equal(financeTransactionDeleteResponse.status, 409);
   assert.equal(approvedInventoryDocumentEditResponse.status, 409);
+
+  const warehouseIds = db
+    .prepare('SELECT id FROM warehouses ORDER BY id')
+    .all()
+    .map((warehouse) => warehouse.id);
+  const oversizedTransferResponse = await postForm(
+    baseUrl,
+    '/inventory/transfers',
+    managerCookie,
+    managerCsrfToken,
+    {
+      date: today,
+      sourceWarehouseId: String(warehouseIds[0]),
+      destinationWarehouseId: String(warehouseIds[1]),
+      productId: String(productId),
+      quantity: '8',
+    },
+  );
+  assert.equal(oversizedTransferResponse.status, 409);
+
+  const transferResponse = await postForm(
+    baseUrl,
+    '/inventory/transfers',
+    managerCookie,
+    managerCsrfToken,
+    {
+      date: today,
+      sourceWarehouseId: String(warehouseIds[0]),
+      destinationWarehouseId: String(warehouseIds[1]),
+      note: 'Bổ sung kho TP HCM',
+      productId: String(productId),
+      quantity: '3',
+    },
+  );
+  assert.equal(transferResponse.status, 302);
+  assert.deepEqual(
+    db
+      .prepare(
+        `SELECT warehouse_id, quantity FROM product_warehouse_stock
+         WHERE product_id = ? ORDER BY warehouse_id`,
+      )
+      .all(productId),
+    [
+      { warehouse_id: warehouseIds[0], quantity: 5 },
+      { warehouse_id: warehouseIds[1], quantity: 3 },
+    ],
+  );
+  assert.equal(
+    db.prepare('SELECT stock_quantity FROM products WHERE id = ?')
+      .get(productId).stock_quantity,
+    8,
+  );
+  const transferPage = await fetch(`${baseUrl}/inventory?tab=transfers`, {
+    headers: { cookie: managerCookie },
+  });
+  const transferHtml = await transferPage.text();
+  assert.equal(transferPage.status, 200);
+  assert.match(transferHtml, /Bổ sung kho TP HCM/);
+  assert.match(transferHtml, /Kho Hà Nội/);
+  assert.match(transferHtml, /Kho TP HCM/);
 });
 
 test('preserves CRM records and inventory options during migrations', () => {
@@ -2023,8 +2222,8 @@ test('preserves CRM records and inventory options during migrations', () => {
     migratedDb.prepare("DELETE FROM inventory_units WHERE name = 'Mét'").run();
     migratedDb.prepare(
       `INSERT INTO products
-        (sku, name, category, unit, cost_price, sale_price)
-       VALUES ('LEGACY-001', 'Hàng cũ', 'Nhóm cũ', 'Thùng carton', 10, 20)`,
+        (sku, name, category, unit, cost_price, sale_price, stock_quantity)
+       VALUES ('LEGACY-001', 'Hàng cũ', 'Nhóm cũ', 'Thùng carton', 10, 20, 7)`,
     ).run();
     migratedDb.close();
     migratedDb = createDatabase({
@@ -2054,6 +2253,18 @@ test('preserves CRM records and inventory options during migrations', () => {
       migratedDb
         .prepare("SELECT 1 FROM inventory_units WHERE name = 'Thùng carton'")
         .get(),
+    );
+    assert.deepEqual(
+      migratedDb
+        .prepare(
+          `SELECT w.name, s.quantity
+           FROM product_warehouse_stock s
+           JOIN warehouses w ON w.id = s.warehouse_id
+           JOIN products p ON p.id = s.product_id
+           WHERE p.sku = 'LEGACY-001'`,
+        )
+        .get(),
+      { name: 'Kho Hà Nội', quantity: 7 },
     );
     assert.deepEqual(
       migratedDb
@@ -2291,6 +2502,13 @@ test('limits Sale access to owned, public, and shared customers and hides financ
       )
       .run().lastInsertRowid,
   );
+  const hanoiWarehouseId = db
+    .prepare("SELECT id FROM warehouses WHERE name = 'Kho Hà Nội'")
+    .get().id;
+  db.prepare(
+    `INSERT INTO product_warehouse_stock (product_id, warehouse_id, quantity)
+     VALUES (?, ?, 10)`,
+  ).run(productId, hanoiWarehouseId);
   const inventoryResponse = await fetch(`${baseUrl}/inventory`, {
     headers: { cookie: saleCookie },
   });
@@ -2325,6 +2543,7 @@ test('limits Sale access to owned, public, and shared customers and hides financ
     {
       type: 'SALE',
       date: today,
+      warehouseId: String(hanoiWarehouseId),
       paymentStatus: 'Đã thanh toán',
       customerId: String(otherCustomer.id),
       productId: String(productId),
@@ -2375,6 +2594,7 @@ test('limits Sale access to owned, public, and shared customers and hides financ
     {
       type: 'SALE',
       date: today,
+      warehouseId: String(hanoiWarehouseId),
       paymentStatus: 'Đã thanh toán',
       customerId: String(otherCustomer.id),
       productId: String(productId),

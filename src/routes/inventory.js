@@ -7,6 +7,7 @@ const { setFlash } = require('../middleware/flash');
 const { formatCurrency, formatDate } = require('../utils/format');
 const { getEffectiveSalePrice } = require('../utils/inventory-pricing');
 const { createPagination } = require('../utils/pagination');
+const { applyInventoryDocumentApproval } = require('../utils/inventory');
 const { isValidDate } = require('./transactions');
 
 const INVENTORY_ROLES = ['admin', 'manager', 'accountant'];
@@ -37,6 +38,20 @@ const createInventoryRouter = (db) => {
     );
     const canCreateSale = isSale || canManageInventory;
     const today = new Date().toISOString().slice(0, 10);
+    const warehouses = db
+      .prepare('SELECT id, name FROM warehouses ORDER BY id')
+      .all();
+    const stockByProductId = new Map();
+    for (const stock of db
+      .prepare(
+        `SELECT product_id, warehouse_id, quantity
+         FROM product_warehouse_stock`,
+      )
+      .all()) {
+      const productStock = stockByProductId.get(stock.product_id) || {};
+      productStock[stock.warehouse_id] = stock.quantity;
+      stockByProductId.set(stock.product_id, productStock);
+    }
     const products = db
       .prepare(
         `SELECT id, sku, name, category, unit, cost_price, sale_price,
@@ -51,6 +66,15 @@ const createInventoryRouter = (db) => {
         const priceInfo = getEffectiveSalePrice(product, today);
         const viewProduct = {
           ...product,
+          warehouseStocks: stockByProductId.get(product.id) || {},
+          formattedWarehouseStocks: Object.fromEntries(
+            warehouses.map((warehouse) => [
+              warehouse.id,
+              formatQuantity(
+                stockByProductId.get(product.id)?.[warehouse.id] || 0,
+              ),
+            ]),
+          ),
           effectiveSalePrice: priceInfo.price,
           effectiveSalePriceDate: today,
           formattedSalePrice: formatCurrency(priceInfo.price),
@@ -95,6 +119,7 @@ const createInventoryRouter = (db) => {
       .prepare(
         `SELECT d.id, d.document_type, d.document_date, d.party_name,
           d.payment_status, d.deposit_amount, d.approval_status, d.rejection_reason,
+          d.warehouse_id, w.name AS warehouse_name,
           u.full_name AS creator_name,
           COUNT(i.id) AS line_count,
           ${canManageInventory
@@ -104,6 +129,7 @@ const createInventoryRouter = (db) => {
             ? ', COALESCE(SUM(ROUND(i.quantity * (i.unit_price - i.discount_per_unit - i.unit_cost), 0)), 0) AS gross_profit_amount'
             : ', NULL AS gross_profit_amount'}
          FROM inventory_documents d
+         LEFT JOIN warehouses w ON w.id = d.warehouse_id
          LEFT JOIN inventory_document_items i ON i.document_id = d.id
          LEFT JOIN users u ON u.id = d.created_by
          ${isSale ? 'WHERE d.created_by = ?' : ''}
@@ -167,16 +193,50 @@ const createInventoryRouter = (db) => {
          ORDER BY u.name COLLATE NOCASE`,
       )
       .all();
+    const transferPagination = createPagination({
+      page: req.query.tab === 'transfers' ? req.query.page : undefined,
+      totalItems: db.prepare('SELECT COUNT(*) AS count FROM inventory_transfers').get().count,
+      basePath: '/inventory',
+      filters: { tab: 'transfers' },
+    });
+    const transfers = db
+      .prepare(
+        `SELECT t.id, t.transfer_date, t.note,
+          source.name AS source_warehouse_name,
+          destination.name AS destination_warehouse_name,
+          u.full_name AS creator_name,
+          COUNT(i.id) AS line_count,
+          GROUP_CONCAT(i.product_name || ' × ' || i.quantity, ', ') AS item_summary
+         FROM inventory_transfers t
+         JOIN warehouses source ON source.id = t.source_warehouse_id
+         JOIN warehouses destination ON destination.id = t.destination_warehouse_id
+         LEFT JOIN users u ON u.id = t.created_by
+         LEFT JOIN inventory_transfer_items i ON i.transfer_id = t.id
+         GROUP BY t.id
+         ORDER BY t.transfer_date DESC, t.id DESC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(transferPagination.pageSize, transferPagination.offset)
+      .map((transfer) => ({
+        ...transfer,
+        formattedDate: formatDate(transfer.transfer_date),
+      }));
 
     res.render('inventory', {
       title: 'Quản lý kho',
       activePage: 'inventory',
       products,
+      warehouses,
       categories,
       units,
       activeInventoryTab:
-        req.query.tab === 'documents' ? 'documents' : 'products',
+        req.query.tab === 'documents'
+          ? 'documents'
+          : req.query.tab === 'transfers'
+            ? 'transfers'
+            : 'products',
       documentsPagination,
+      transferPagination,
       showInventoryOptionsModal: req.query.manageOptions === '1',
       productsForForms: canCreateSale
         ? products
@@ -187,6 +247,7 @@ const createInventoryRouter = (db) => {
               name: product.name,
               unit: product.unit,
               stockQuantity: product.stock_quantity,
+              warehouseStocks: product.warehouseStocks,
               ...(canManageInventory ? { costPrice: product.cost_price } : {}),
               salePrice: product.sale_price,
               effectiveSalePrice: product.effectiveSalePrice,
@@ -198,11 +259,13 @@ const createInventoryRouter = (db) => {
             }))
         : [],
       documents,
+      transfers,
       customers,
       paymentStatuses: PAYMENT_STATUSES,
       canManageInventory,
       canViewCosts: canManageInventory,
       canCreateSale,
+      autoApproveReceipts: req.currentUser.role === 'accountant',
     });
   });
 
@@ -335,6 +398,14 @@ const createInventoryRouter = (db) => {
             product.promotionEndDate,
           );
 
+          const productId = Number(
+            db.prepare('SELECT last_insert_rowid() AS id').get().id,
+          );
+          db.prepare(
+            `INSERT INTO product_warehouse_stock (product_id, warehouse_id, quantity)
+             SELECT ?, id, 0 FROM warehouses`,
+          ).run(productId);
+
           return sku;
         }
 
@@ -396,6 +467,8 @@ const createInventoryRouter = (db) => {
         throw createHttpError(403, 'Sale chỉ được lập chứng từ bán hàng.');
       }
       const document = readDocument(req.body, db);
+      const autoApproveSale =
+        req.currentUser.role === 'accountant' && document.type === 'SALE';
       if (req.currentUser.role === 'sale' && document.customerId !== null) {
         const customer = db
           .prepare(
@@ -424,8 +497,8 @@ const createInventoryRouter = (db) => {
             .prepare(
               `INSERT INTO inventory_documents
                 (document_type, document_date, party_name, customer_id,
-                 payment_status, deposit_amount, created_by)
-               VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                 payment_status, deposit_amount, warehouse_id, created_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
             )
             .run(
               document.type,
@@ -434,6 +507,7 @@ const createInventoryRouter = (db) => {
               document.customerId,
               document.paymentStatus,
               document.depositAmount,
+              document.warehouseId,
               req.currentUser.id,
             ).lastInsertRowid,
         );
@@ -485,8 +559,8 @@ const createInventoryRouter = (db) => {
             .prepare(
               `INSERT INTO transactions
                 (type, amount, category, description, transaction_date,
-                 payment_status, customer_id, approval_status, created_by)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)`,
+                 payment_status, customer_id, approval_status, created_by, reviewed_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             )
             .run(
               document.type === 'PURCHASE' ? 'CHI' : 'THU',
@@ -498,13 +572,18 @@ const createInventoryRouter = (db) => {
                 ? 'Đã thanh toán'
                 : document.paymentStatus,
               document.customerId,
+              autoApproveSale ? 'APPROVED' : 'PENDING',
               req.currentUser.id,
+              autoApproveSale ? req.currentUser.id : null,
             ).lastInsertRowid,
         );
 
         db.prepare(
           'UPDATE inventory_documents SET transaction_id = ? WHERE id = ?',
         ).run(transactionId, documentId);
+        if (autoApproveSale) {
+          applyInventoryDocumentApproval(db, transactionId, req.currentUser.id);
+        }
 
         return documentId;
       });
@@ -514,7 +593,9 @@ const createInventoryRouter = (db) => {
       setFlash(
         req,
         'success',
-        `Đã tạo chứng từ kho #${documentId} và phiếu thu chi chờ Quản lý duyệt.`,
+        autoApproveSale
+          ? `Đã tạo đơn bán #${documentId}; phiếu thu được tự động duyệt và tồn kho đã cập nhật.`
+          : `Đã tạo chứng từ kho #${documentId} và phiếu thu chi chờ Quản lý duyệt.`,
       );
       res.redirect('/inventory');
     },
@@ -558,6 +639,8 @@ const createInventoryRouter = (db) => {
       }
 
       const document = readDocument(req.body, db);
+      const autoApproveSale =
+        req.currentUser.role === 'accountant' && document.type === 'SALE';
       if (document.type !== existingDocument.document_type) {
         throw createHttpError(400, 'Không thể đổi loại chứng từ khi chỉnh sửa.');
       }
@@ -621,7 +704,7 @@ const createInventoryRouter = (db) => {
           .prepare(
             `UPDATE inventory_documents
              SET document_date = ?, party_name = ?, customer_id = ?,
-               payment_status = ?, deposit_amount = ?,
+               payment_status = ?, deposit_amount = ?, warehouse_id = ?,
                reviewed_by = NULL, rejection_reason = ''
              WHERE id = ? AND approval_status = 'PENDING'`,
           )
@@ -631,6 +714,7 @@ const createInventoryRouter = (db) => {
             document.customerId,
             document.paymentStatus,
             document.depositAmount,
+            document.warehouseId,
             documentId,
           );
         if (documentResult.changes === 0) {
@@ -665,7 +749,7 @@ const createInventoryRouter = (db) => {
             `UPDATE transactions
              SET type = ?, amount = ?, category = ?, description = ?,
                transaction_date = ?, payment_status = ?, customer_id = ?,
-               approval_status = 'PENDING', reviewed_by = NULL,
+               approval_status = ?, reviewed_by = ?,
                rejection_reason = ''
              WHERE id = ? AND approval_status = 'PENDING'`,
           )
@@ -679,18 +763,134 @@ const createInventoryRouter = (db) => {
               ? 'Đã thanh toán'
               : document.paymentStatus,
             document.customerId,
+            autoApproveSale ? 'APPROVED' : 'PENDING',
+            autoApproveSale ? req.currentUser.id : null,
             existingDocument.transaction_id,
           );
 
         if (result.changes === 0) {
           throw createHttpError(409, 'Chứng từ không còn ở trạng thái chờ duyệt.');
         }
+        if (autoApproveSale) {
+          applyInventoryDocumentApproval(
+            db,
+            existingDocument.transaction_id,
+            req.currentUser.id,
+          );
+        }
       });
 
       updateDocument();
 
-      setFlash(req, 'success', 'Đã cập nhật chứng từ; phiếu vẫn chờ Quản lý duyệt.');
+      setFlash(
+        req,
+        'success',
+        autoApproveSale
+          ? 'Đã cập nhật đơn bán; phiếu thu được tự động duyệt và tồn kho đã cập nhật.'
+          : 'Đã cập nhật chứng từ; phiếu vẫn chờ Quản lý duyệt.',
+      );
       res.redirect('/transactions');
+    },
+  );
+
+  router.post(
+    '/transfers',
+    requireRoles(...INVENTORY_ROLES),
+    (req, res) => {
+      const transfer = readTransfer(req.body, db);
+      const createTransfer = db.transaction(() => {
+        const sourceStock = db.prepare(
+          `SELECT quantity FROM product_warehouse_stock
+           WHERE product_id = ? AND warehouse_id = ?`,
+        );
+        const pendingSales = db.prepare(
+          `SELECT COALESCE(SUM(i.quantity), 0) AS quantity
+           FROM inventory_document_items i
+           JOIN inventory_documents d ON d.id = i.document_id
+           WHERE d.document_type = 'SALE' AND d.approval_status = 'PENDING'
+             AND d.warehouse_id = ? AND i.product_id = ?`,
+        );
+
+        for (const item of transfer.items) {
+          const currentQuantity =
+            sourceStock.get(item.product.id, transfer.sourceWarehouseId)?.quantity || 0;
+          const reservedQuantity = pendingSales.get(
+            transfer.sourceWarehouseId,
+            item.product.id,
+          ).quantity;
+          const availableQuantity = currentQuantity - reservedQuantity;
+
+          if (availableQuantity + 0.000001 < item.quantity) {
+            throw createHttpError(
+              409,
+              `Không đủ tồn khả dụng tại kho nguồn cho ${item.product.name}. Còn ${formatQuantity(Math.max(0, availableQuantity))} ${item.product.unit}.`,
+            );
+          }
+        }
+
+        const transferId = Number(
+          db
+            .prepare(
+              `INSERT INTO inventory_transfers
+                (transfer_date, source_warehouse_id, destination_warehouse_id, note, created_by)
+               VALUES (?, ?, ?, ?, ?)`,
+            )
+            .run(
+              transfer.date,
+              transfer.sourceWarehouseId,
+              transfer.destinationWarehouseId,
+              transfer.note,
+              req.currentUser.id,
+            ).lastInsertRowid,
+        );
+        const insertItem = db.prepare(
+          `INSERT INTO inventory_transfer_items
+            (transfer_id, product_id, product_name, sku, unit, quantity)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        );
+        const decreaseSource = db.prepare(
+          `UPDATE product_warehouse_stock
+           SET quantity = ROUND(quantity - ?, 3)
+           WHERE product_id = ? AND warehouse_id = ? AND quantity + 0.000001 >= ?`,
+        );
+        const increaseDestination = db.prepare(
+          `INSERT INTO product_warehouse_stock (product_id, warehouse_id, quantity)
+           VALUES (?, ?, ?)
+           ON CONFLICT(product_id, warehouse_id)
+           DO UPDATE SET quantity = ROUND(quantity + excluded.quantity, 3)`,
+        );
+
+        for (const item of transfer.items) {
+          const result = decreaseSource.run(
+            item.quantity,
+            item.product.id,
+            transfer.sourceWarehouseId,
+            item.quantity,
+          );
+          if (result.changes === 0) {
+            throw createHttpError(409, 'Tồn kho nguồn vừa thay đổi. Vui lòng tải lại và thử lại.');
+          }
+          increaseDestination.run(
+            item.product.id,
+            transfer.destinationWarehouseId,
+            item.quantity,
+          );
+          insertItem.run(
+            transferId,
+            item.product.id,
+            item.product.name,
+            item.product.sku,
+            item.product.unit,
+            item.quantity,
+          );
+        }
+
+        return transferId;
+      });
+
+      const transferId = createTransfer.immediate();
+      setFlash(req, 'success', `Đã chuyển hàng thành công · phiếu điều chuyển #${transferId}.`);
+      res.redirect('/inventory?tab=transfers');
     },
   );
 
@@ -789,6 +989,9 @@ const readDocument = (body, db) => {
   const customerIdText =
     typeof body.customerId === 'string' ? body.customerId.trim() : '';
   const customerId = customerIdText ? Number(customerIdText) : null;
+  const warehouseIdText =
+    typeof body.warehouseId === 'string' ? body.warehouseId.trim() : '';
+  const warehouseId = Number(warehouseIdText);
   const productIds = toArray(body.productId);
   const quantities = toArray(body.quantity);
   const unitPrices = toArray(body.unitPrice);
@@ -799,6 +1002,14 @@ const readDocument = (body, db) => {
 
   if (!isValidDate(date)) {
     throw createHttpError(400, 'Ngày chứng từ chưa đúng định dạng.');
+  }
+
+  if (
+    !Number.isSafeInteger(warehouseId) ||
+    warehouseId < 1 ||
+    !db.prepare('SELECT 1 FROM warehouses WHERE id = ?').get(warehouseId)
+  ) {
+    throw createHttpError(400, 'Vui lòng chọn kho hợp lệ cho chứng từ.');
   }
 
   if (
@@ -898,6 +1109,78 @@ const readDocument = (body, db) => {
     partyName,
     paymentStatus,
     type,
+    warehouseId,
+  };
+};
+
+const readTransfer = (body, db) => {
+  const date = typeof body.date === 'string' ? body.date : '';
+  const sourceWarehouseId = Number(body.sourceWarehouseId);
+  const destinationWarehouseId = Number(body.destinationWarehouseId);
+  const note = typeof body.note === 'string' ? body.note.trim() : '';
+  const productIds = toArray(body.productId);
+  const quantities = toArray(body.quantity);
+
+  if (!isValidDate(date)) {
+    throw createHttpError(400, 'Ngày điều chuyển chưa đúng định dạng.');
+  }
+  if (
+    !Number.isSafeInteger(sourceWarehouseId) ||
+    !Number.isSafeInteger(destinationWarehouseId) ||
+    sourceWarehouseId < 1 ||
+    destinationWarehouseId < 1 ||
+    sourceWarehouseId === destinationWarehouseId ||
+    !db.prepare('SELECT 1 FROM warehouses WHERE id = ?').get(sourceWarehouseId) ||
+    !db.prepare('SELECT 1 FROM warehouses WHERE id = ?').get(destinationWarehouseId)
+  ) {
+    throw createHttpError(400, 'Kho nguồn và kho nhận phải hợp lệ và khác nhau.');
+  }
+  if (note.length > 500) {
+    throw createHttpError(400, 'Ghi chú điều chuyển tối đa 500 ký tự.');
+  }
+  if (
+    productIds.length < 1 ||
+    productIds.length > 50 ||
+    quantities.length !== productIds.length
+  ) {
+    throw createHttpError(400, 'Điều chuyển phải có từ 1 đến 50 dòng hàng hợp lệ.');
+  }
+
+  const seenProductIds = new Set();
+  const items = productIds.map((idText, index) => {
+    const productId = Number(idText);
+    const quantity = Number(quantities[index]);
+    if (
+      !Number.isSafeInteger(productId) ||
+      productId < 1 ||
+      seenProductIds.has(productId)
+    ) {
+      throw createHttpError(400, 'Mỗi hàng hóa chỉ được chuyển một lần trong cùng phiếu.');
+    }
+    if (
+      !Number.isFinite(quantity) ||
+      quantity <= 0 ||
+      quantity > 1_000_000_000 ||
+      !Number.isInteger(quantity * 1000)
+    ) {
+      throw createHttpError(400, 'Số lượng chuyển phải dương và tối đa 3 chữ số thập phân.');
+    }
+    const product = db
+      .prepare('SELECT id, sku, name, unit FROM products WHERE id = ? AND is_active = 1')
+      .get(productId);
+    if (!product) {
+      throw createHttpError(400, 'Không tìm thấy hàng hóa đang hoạt động.');
+    }
+    seenProductIds.add(productId);
+    return { product, quantity };
+  });
+
+  return {
+    date,
+    destinationWarehouseId,
+    items,
+    note,
+    sourceWarehouseId,
   };
 };
 
@@ -911,21 +1194,25 @@ const validateAvailableStock = (db, document, excludedDocumentId = null) => {
      FROM inventory_document_items i
      JOIN inventory_documents d ON d.id = i.document_id
      WHERE d.document_type = 'SALE' AND d.approval_status = 'PENDING'
+       AND d.warehouse_id = ?
        ${excludedDocumentId === null ? '' : 'AND d.id <> ?'}
      GROUP BY i.product_id`,
   );
   const pendingSales =
     excludedDocumentId === null
-      ? pendingSalesQuery.all()
-      : pendingSalesQuery.all(excludedDocumentId);
+      ? pendingSalesQuery.all(document.warehouseId)
+      : pendingSalesQuery.all(document.warehouseId, excludedDocumentId);
   const pendingByProductId = new Map(
     pendingSales.map((item) => [item.product_id, item.quantity]),
   );
 
   for (const item of document.items) {
     const stock = db
-      .prepare('SELECT stock_quantity FROM products WHERE id = ?')
-      .get(item.product.id).stock_quantity;
+      .prepare(
+        `SELECT quantity FROM product_warehouse_stock
+         WHERE product_id = ? AND warehouse_id = ?`,
+      )
+      .get(item.product.id, document.warehouseId)?.quantity || 0;
     const available =
       stock - (pendingByProductId.get(item.product.id) || 0);
 

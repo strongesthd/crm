@@ -1,7 +1,7 @@
 const applyInventoryDocumentApproval = (db, transactionId, userId) => {
   const document = db
     .prepare(
-      `SELECT id, document_type
+      `SELECT id, document_type, warehouse_id
        FROM inventory_documents
        WHERE transaction_id = ? AND approval_status = 'PENDING'`,
     )
@@ -23,8 +23,14 @@ const applyInventoryDocumentApproval = (db, transactionId, userId) => {
     const productsById = new Map(
       items.map((item) => {
         const product = db
-          .prepare('SELECT stock_quantity, cost_price FROM products WHERE id = ?')
-          .get(item.product_id);
+          .prepare(
+            `SELECT p.stock_quantity, p.cost_price, s.quantity AS warehouse_quantity
+             FROM products p
+             LEFT JOIN product_warehouse_stock s
+               ON s.product_id = p.id AND s.warehouse_id = ?
+             WHERE p.id = ?`,
+          )
+          .get(document.warehouse_id, item.product_id);
 
         return [item.product_id, product];
       }),
@@ -32,7 +38,7 @@ const applyInventoryDocumentApproval = (db, transactionId, userId) => {
     const insufficientStock = items.find((item) => {
       const product = productsById.get(item.product_id);
 
-      return !product || product.stock_quantity + 0.000001 < item.quantity;
+      return !product || product.warehouse_quantity + 0.000001 < item.quantity;
     });
 
     if (insufficientStock) {
@@ -44,9 +50,17 @@ const applyInventoryDocumentApproval = (db, transactionId, userId) => {
 
     const decreaseStock = db.prepare(
       `UPDATE products
-       SET stock_quantity = ROUND(stock_quantity - ?, 3),
+       SET stock_quantity = (
+           SELECT COALESCE(SUM(quantity), 0)
+           FROM product_warehouse_stock WHERE product_id = ?
+         ),
          updated_at = datetime('now')
        WHERE id = ?`,
+    );
+    const decreaseWarehouseStock = db.prepare(
+      `UPDATE product_warehouse_stock
+       SET quantity = ROUND(quantity - ?, 3)
+       WHERE product_id = ? AND warehouse_id = ? AND quantity + 0.000001 >= ?`,
     );
     const snapshotCost = db.prepare(
       'UPDATE inventory_document_items SET unit_cost = ? WHERE id = ?',
@@ -55,7 +69,19 @@ const applyInventoryDocumentApproval = (db, transactionId, userId) => {
     for (const item of items) {
       const product = productsById.get(item.product_id);
 
-      decreaseStock.run(item.quantity, item.product_id);
+      const result = decreaseWarehouseStock.run(
+        item.quantity,
+        item.product_id,
+        document.warehouse_id,
+        item.quantity,
+      );
+      if (result.changes === 0) {
+        throw createHttpError(
+          409,
+          'Không đủ tồn kho tại kho đã chọn để duyệt đơn hàng. Hãy kiểm tra số lượng tồn trước khi duyệt.',
+        );
+      }
+      decreaseStock.run(item.product_id, item.product_id);
       snapshotCost.run(product.cost_price, item.id);
     }
   } else {
@@ -67,18 +93,32 @@ const applyInventoryDocumentApproval = (db, transactionId, userId) => {
              (stock_quantity * cost_price + ? * ?) / (stock_quantity + ?)
            ) AS INTEGER)
          END,
-         stock_quantity = ROUND(stock_quantity + ?, 3),
+         stock_quantity = (
+           SELECT COALESCE(SUM(quantity), 0)
+           FROM product_warehouse_stock WHERE product_id = ?
+         ),
          updated_at = datetime('now')
        WHERE id = ?`,
     );
+    const increaseWarehouseStock = db.prepare(
+      `INSERT INTO product_warehouse_stock (product_id, warehouse_id, quantity)
+       VALUES (?, ?, ?)
+       ON CONFLICT(product_id, warehouse_id)
+       DO UPDATE SET quantity = ROUND(quantity + excluded.quantity, 3)`,
+    );
 
     for (const item of items) {
+      increaseWarehouseStock.run(
+        item.product_id,
+        document.warehouse_id,
+        item.quantity,
+      );
       increaseStock.run(
         item.quantity,
         item.quantity,
         item.unit_price,
         item.quantity,
-        item.quantity,
+        item.product_id,
         item.product_id,
       );
     }

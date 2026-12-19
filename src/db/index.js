@@ -119,6 +119,19 @@ const createDatabase = ({ adminPass, adminUser, databasePath }) => {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS warehouses (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS product_warehouse_stock (
+      product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+      warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+      quantity REAL NOT NULL DEFAULT 0 CHECK (quantity >= 0),
+      PRIMARY KEY (product_id, warehouse_id)
+    );
+
     CREATE TABLE IF NOT EXISTS inventory_categories (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL COLLATE NOCASE UNIQUE,
@@ -139,6 +152,7 @@ const createDatabase = ({ adminPass, adminUser, databasePath }) => {
       customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
       payment_status TEXT NOT NULL CHECK (payment_status IN ('Đã thanh toán', 'Công nợ')),
       deposit_amount INTEGER NOT NULL DEFAULT 0 CHECK (deposit_amount >= 0),
+      warehouse_id INTEGER REFERENCES warehouses(id) ON DELETE RESTRICT,
       approval_status TEXT NOT NULL DEFAULT 'PENDING'
         CHECK (approval_status IN ('PENDING', 'APPROVED', 'REJECTED')),
       transaction_id INTEGER UNIQUE REFERENCES transactions(id) ON DELETE SET NULL,
@@ -161,6 +175,27 @@ const createDatabase = ({ adminPass, adminUser, databasePath }) => {
       discount_per_unit INTEGER NOT NULL DEFAULT 0 CHECK (discount_per_unit >= 0)
     );
 
+    CREATE TABLE IF NOT EXISTS inventory_transfers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      transfer_date TEXT NOT NULL,
+      source_warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+      destination_warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+      note TEXT NOT NULL DEFAULT '',
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      CHECK (source_warehouse_id <> destination_warehouse_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS inventory_transfer_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      transfer_id INTEGER NOT NULL REFERENCES inventory_transfers(id) ON DELETE CASCADE,
+      product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+      product_name TEXT NOT NULL,
+      sku TEXT NOT NULL,
+      unit TEXT NOT NULL,
+      quantity REAL NOT NULL CHECK (quantity > 0)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_customers_name ON customers(name);
     CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone);
     CREATE INDEX IF NOT EXISTS idx_transactions_date
@@ -176,6 +211,12 @@ const createDatabase = ({ adminPass, adminUser, databasePath }) => {
       ON inventory_documents(approval_status, document_type);
     CREATE INDEX IF NOT EXISTS idx_inventory_document_items_product
       ON inventory_document_items(product_id, document_id);
+    CREATE INDEX IF NOT EXISTS idx_product_warehouse_stock_warehouse
+      ON product_warehouse_stock(warehouse_id, product_id);
+    CREATE INDEX IF NOT EXISTS idx_inventory_transfers_date
+      ON inventory_transfers(transfer_date, id);
+    CREATE INDEX IF NOT EXISTS idx_inventory_transfer_items_transfer
+      ON inventory_transfer_items(transfer_id);
 
     CREATE TABLE IF NOT EXISTS sessions (
       sid TEXT PRIMARY KEY,
@@ -185,6 +226,30 @@ const createDatabase = ({ adminPass, adminUser, databasePath }) => {
 
     CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires);
   `);
+
+  ensureColumn(
+    db,
+    'inventory_documents',
+    'warehouse_id',
+    'INTEGER REFERENCES warehouses(id) ON DELETE RESTRICT',
+  );
+  const insertWarehouse = db.prepare(
+    'INSERT OR IGNORE INTO warehouses (name) VALUES (?)',
+  );
+  insertWarehouse.run('Kho Hà Nội');
+  insertWarehouse.run('Kho TP HCM');
+  const defaultWarehouseId = db
+    .prepare('SELECT id FROM warehouses WHERE name = ?')
+    .get('Kho Hà Nội').id;
+  db.prepare(
+    `INSERT OR IGNORE INTO product_warehouse_stock
+      (product_id, warehouse_id, quantity)
+     SELECT id, ?, stock_quantity FROM products`,
+  ).run(defaultWarehouseId);
+  db.prepare(
+    `UPDATE inventory_documents
+     SET warehouse_id = ? WHERE warehouse_id IS NULL`,
+  ).run(defaultWarehouseId);
 
   ensureColumn(db, 'users', 'role', "TEXT NOT NULL DEFAULT 'admin'");
   ensureColumn(

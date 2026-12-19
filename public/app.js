@@ -246,6 +246,90 @@
     });
   }
 
+  const inventoryTransferForm = document.getElementById(
+    'inventory-transfer-form',
+  );
+  if (inventoryTransferForm) {
+    const sourceWarehouseInput = document.getElementById('transfer-source');
+    const destinationWarehouseInput = document.getElementById(
+      'transfer-destination',
+    );
+    const transferDateInput = document.getElementById('transfer-date');
+    const linesContainer = document.getElementById('inventory-transfer-lines');
+    const lineTemplate = document.getElementById(
+      'inventory-transfer-line-template',
+    );
+    const products = JSON.parse(
+      document.getElementById('inventory-document-modal').dataset.products,
+    );
+
+    const updateTransferProductLabels = () => {
+      linesContainer
+        .querySelectorAll('.inventory-transfer-product')
+        .forEach((select) => {
+          Array.from(select.options).forEach((option) => {
+            if (!option.value) return;
+            const stockByWarehouse = JSON.parse(
+              option.dataset.warehouseStocks || '{}',
+            );
+            option.textContent =
+              `${option.dataset.name} (${option.dataset.sku}) · tồn ${stockByWarehouse[sourceWarehouseInput.value] || 0} ${option.dataset.unit}`;
+          });
+        });
+    };
+
+    const addTransferLine = () => {
+      const line = lineTemplate.content.firstElementChild.cloneNode(true);
+      const productSelect = line.querySelector('.inventory-transfer-product');
+      products.forEach((product) => {
+        const option = document.createElement('option');
+        const quantity = product.warehouseStocks?.[sourceWarehouseInput.value] || 0;
+        option.value = product.id;
+        option.dataset.name = product.name;
+        option.dataset.sku = product.sku;
+        option.dataset.unit = product.unit;
+        option.dataset.warehouseStocks = JSON.stringify(product.warehouseStocks || {});
+        option.textContent =
+          `${product.name} (${product.sku}) · tồn ${quantity} ${product.unit}`;
+        productSelect.append(option);
+      });
+      line.querySelector('.inventory-transfer-remove').addEventListener('click', () => {
+        line.remove();
+      });
+      linesContainer.append(line);
+      refreshIcons();
+    };
+
+    sourceWarehouseInput.addEventListener('change', updateTransferProductLabels);
+    destinationWarehouseInput.addEventListener('change', () => {
+      if (destinationWarehouseInput.value === sourceWarehouseInput.value) {
+        destinationWarehouseInput.value = Array.from(
+          destinationWarehouseInput.options,
+        ).find((option) => option.value !== sourceWarehouseInput.value)?.value || '';
+      }
+    });
+    document
+      .getElementById('inventory-transfer-add-line')
+      .addEventListener('click', addTransferLine);
+    inventoryTransferForm.addEventListener('submit', (event) => {
+      const selectedProducts = Array.from(
+        linesContainer.querySelectorAll('.inventory-transfer-product'),
+      ).map((select) => select.value);
+      if (sourceWarehouseInput.value === destinationWarehouseInput.value) {
+        event.preventDefault();
+        showToast('Kho xuất và kho nhận phải khác nhau.', 'error');
+      } else if (
+        selectedProducts.length === 0 ||
+        new Set(selectedProducts).size !== selectedProducts.length
+      ) {
+        event.preventDefault();
+        showToast('Chọn ít nhất một hàng hóa; mỗi hàng chỉ được chọn một lần.', 'error');
+      }
+    });
+    transferDateInput.value = new Date().toISOString().slice(0, 10);
+    addTransferLine();
+  }
+
   const transactionForm = document.getElementById('transaction-form');
 
   if (transactionForm) {
@@ -291,6 +375,10 @@
       'transaction-party-container',
     );
     const partyNameInput = document.getElementById('transaction-party-name');
+    const warehouseContainer = document.getElementById(
+      'transaction-warehouse-container',
+    );
+    const warehouseInput = document.getElementById('transaction-warehouse');
     const customerContainer = document.getElementById(
       'transaction-customer-container',
     );
@@ -345,9 +433,16 @@
       products.forEach((product) => {
         const option = document.createElement('option');
         option.value = product.id;
+        const warehouseStock =
+          product.warehouseStocks?.[warehouseInput.value] || 0;
         option.textContent =
-          `${product.name} (${product.sku}) · tồn ${product.stockQuantity} ${product.unit}` +
+          `${product.name} (${product.sku}) · tồn ${warehouseStock} ${product.unit}` +
           ` · bán ${currencyFormatter.format(getEffectiveSalePrice(product, dateInput.value))}`;
+        option.dataset.name = product.name;
+        option.dataset.sku = product.sku;
+        option.dataset.unit = product.unit;
+        option.dataset.stockQuantity = product.stockQuantity;
+        option.dataset.warehouseStocks = JSON.stringify(product.warehouseStocks || {});
         if (product.costPrice !== undefined) {
           option.dataset.costPrice = product.costPrice;
         }
@@ -456,6 +551,9 @@
       categoryInput.disabled = isDocumentEdit;
       partyContainer.classList.toggle('hidden', !isPurchaseEdit);
       partyNameInput.disabled = !isPurchaseEdit;
+      warehouseContainer.classList.toggle('hidden', !isLinkedSale);
+      warehouseInput.disabled = !isLinkedSale;
+      warehouseInput.required = isLinkedSale;
       salesTitle.textContent = isPurchaseEdit ? 'Mặt hàng nhập' : 'Mặt hàng bán';
       salesHelp.textContent = isPurchaseEdit
         ? 'Giá nhập có thể chỉnh sửa. Phiếu chi và tồn kho chỉ cập nhật sau khi được duyệt.'
@@ -523,6 +621,17 @@
     paymentStatusInput.addEventListener('change', () => {
       updateSalesMode();
       updateSalesTotal();
+    });
+    warehouseInput.addEventListener('change', () => {
+      salesLines.querySelectorAll('.transaction-sale-product').forEach((select) => {
+        Array.from(select.options).forEach((option) => {
+          if (!option.value) return;
+          const stocks = JSON.parse(option.dataset.warehouseStocks || '{}');
+          const quantity = Number(stocks[warehouseInput.value] || 0);
+          option.textContent =
+            `${option.dataset.name} (${option.dataset.sku}) · tồn ${quantity} ${option.dataset.unit}`;
+        });
+      });
     });
     depositAmountInput.addEventListener('input', updateSalesTotal);
     dateInput.addEventListener('change', () => {
@@ -639,6 +748,9 @@
         dateInput.name = 'transactionDate';
         amountInput.name = 'amount';
         partyNameInput.value = transaction.inventoryPartyName || '';
+        if (transaction.inventoryWarehouseId) {
+          warehouseInput.value = String(transaction.inventoryWarehouseId);
+        }
         typeInput.value =
           editingDocumentType === 'PURCHASE'
             ? 'CHI'
@@ -654,6 +766,7 @@
         depositAmountInput.value = transaction.inventoryDepositAmount || '';
         formatMoneyInput(depositAmountInput);
         updateSalesMode();
+        warehouseInput.dispatchEvent(new Event('change'));
         customerInput.value =
           transaction.type === 'THU' ? transaction.customerId ?? '' : '';
         descriptionInput.value = transaction.description;
@@ -864,6 +977,9 @@
     const documentDateInput = document.getElementById(
       'inventory-document-date',
     );
+    const documentWarehouseInput = document.getElementById(
+      'inventory-document-warehouse',
+    );
     const supplierContainer = document.getElementById(
       'inventory-supplier-container',
     );
@@ -888,6 +1004,8 @@
     const linesContainer = document.getElementById('inventory-lines');
     const lineTemplate = document.getElementById('inventory-line-template');
     const products = JSON.parse(inventoryDocumentModal.dataset.products);
+    const autoApproveSales =
+      inventoryDocumentModal.dataset.autoApproveSales === 'true';
 
     const getOptionProduct = (option) => ({
       costPrice: option.dataset.costPrice,
@@ -909,8 +1027,13 @@
             }
 
             const product = getOptionProduct(option);
+            const warehouseStocks = JSON.parse(
+              option.dataset.warehouseStocks || '{}',
+            );
+            const availableQuantity =
+              warehouseStocks[documentWarehouseInput.value] || 0;
             option.textContent =
-              `${option.dataset.name} (${option.dataset.sku}) · tồn ${option.dataset.stockQuantity} ${option.dataset.unit}` +
+              `${option.dataset.name} (${option.dataset.sku}) · tồn ${availableQuantity} ${option.dataset.unit}` +
               ` · bán ${currencyFormatter.format(getEffectiveSalePrice(product, documentDateInput.value))}`;
           });
         });
@@ -954,6 +1077,7 @@
         option.dataset.name = product.name;
         option.dataset.sku = product.sku;
         option.dataset.stockQuantity = product.stockQuantity;
+        option.dataset.warehouseStocks = JSON.stringify(product.warehouseStocks || {});
         option.dataset.unit = product.unit;
         option.dataset.costPrice = product.costPrice;
         option.dataset.salePrice = product.salePrice;
@@ -1002,7 +1126,9 @@
       customerContainer.classList.toggle('hidden', isPurchase);
       documentHelp.textContent = isPurchase
         ? 'Tổng giá nhập sẽ tự tạo phiếu chi chờ Quản lý duyệt. Tồn kho và giá vốn bình quân chỉ cập nhật sau khi duyệt.'
-        : 'Giá bán hiện tại (đã áp khuyến mại) được điền sẵn và có thể chỉnh sửa. Phiếu thu chờ Quản lý duyệt; tồn kho chỉ trừ sau khi duyệt.';
+        : autoApproveSales
+          ? 'Giá bán hiện tại được điền sẵn. Đơn bán do Kế toán lập được tự động duyệt và trừ tồn ngay.'
+          : 'Giá bán hiện tại (đã áp khuyến mại) được điền sẵn và có thể chỉnh sửa. Phiếu thu chờ Quản lý duyệt; tồn kho chỉ trừ sau khi duyệt.';
       depositOption.disabled = isPurchase;
       if (isPurchase && paymentStatusInput.value === 'Đã đặt cọc') {
         paymentStatusInput.value = 'Đã thanh toán';
@@ -1064,6 +1190,10 @@
       .addEventListener('click', addInventoryLine);
     paymentStatusInput.addEventListener('change', updateInventoryDocumentType);
     depositAmountInput.addEventListener('input', updateInventoryOrderSummary);
+    documentWarehouseInput.addEventListener(
+      'change',
+      updateInventoryProductOptionLabels,
+    );
     documentTypeInput.addEventListener('change', () => {
       linesContainer
         .querySelectorAll('.inventory-unit-price')

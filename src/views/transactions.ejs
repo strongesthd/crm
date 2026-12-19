@@ -2,7 +2,7 @@
 <div class="mb-7 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
   <div>
     <h1 class="text-2xl font-bold tracking-tight text-slate-900">Sổ thu chi</h1>
-    <p class="mt-1 text-sm text-slate-500">Bán hàng chọn mặt hàng để theo dõi tồn kho; nhập kho tự tạo phiếu chi danh mục Nhập hàng.</p>
+    <p class="mt-1 text-sm text-slate-500"><% if (autoApproveIncome) { %>Phiếu thu do Kế toán ghi nhận được duyệt ngay; phiếu chi vẫn chờ duyệt theo quy trình.<% } else { %>Bán hàng chọn mặt hàng để theo dõi tồn kho; nhập kho tự tạo phiếu chi danh mục Nhập hàng.<% } %></p>
   </div>
   <div class="flex flex-wrap gap-2">
     <a href="<%= csvUrl %>" class="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">
@@ -14,14 +14,18 @@
   </div>
 </div>
 
+<nav role="tablist" aria-label="Loại giao dịch" class="mb-6 flex gap-2 border-b border-slate-200">
+  <a id="transactions-income-tab" role="tab" aria-selected="<%= filters.type === 'THU' %>" href="<%= transactionTabUrls.THU %>" class="rounded-t-lg border-b-2 px-4 py-2.5 text-sm font-semibold <%= filters.type === 'THU' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800' %>">
+    <i data-lucide="arrow-down-left" class="mr-1 inline h-4 w-4"></i>Phiếu thu
+  </a>
+  <a id="transactions-expense-tab" role="tab" aria-selected="<%= filters.type === 'CHI' %>" href="<%= transactionTabUrls.CHI %>" class="rounded-t-lg border-b-2 px-4 py-2.5 text-sm font-semibold <%= filters.type === 'CHI' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800' %>">
+    <i data-lucide="arrow-up-right" class="mr-1 inline h-4 w-4"></i>Phiếu chi
+  </a>
+</nav>
+
 <section class="panel-card">
-  <form method="get" action="/transactions" class="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-[1fr_1fr_1fr_1fr_1fr_auto]">
-    <div><label for="filter-type" class="form-label">Loại giao dịch</label>
-      <select id="filter-type" name="type" class="form-input">
-        <option value="">Tất cả</option>
-        <% transactionTypes.forEach((type) => { %><option value="<%= type %>" <%= filters.type === type ? 'selected' : '' %>><%= type === 'THU' ? 'Thu' : 'Chi' %></option><% }) %>
-      </select>
-    </div>
+  <form method="get" action="/transactions" class="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-[1fr_1fr_1fr_1fr_auto]">
+    <input type="hidden" name="type" value="<%= filters.type %>">
     <div><label for="filter-payment" class="form-label">Trạng thái</label>
       <select id="filter-payment" name="paymentStatus" class="form-input">
         <option value="">Tất cả</option>
@@ -40,7 +44,7 @@
     <div><label for="filter-to" class="form-label">Đến ngày</label><input id="filter-to" type="date" name="to" value="<%= filters.to %>" class="form-input"></div>
     <div class="flex items-end gap-2">
       <button type="submit" class="flex-1 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-700">Lọc</button>
-      <a href="/transactions" class="rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-50">Xóa lọc</a>
+      <a href="/transactions?type=<%= filters.type %>" class="rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-50">Xóa lọc</a>
     </div>
   </form>
 
@@ -118,7 +122,7 @@
   <div class="relative max-h-full w-full max-w-2xl">
     <div class="relative rounded-2xl bg-white shadow-xl">
       <div class="flex items-center justify-between border-b border-slate-100 px-6 py-4">
-        <div><h3 id="transaction-modal-title" class="text-lg font-semibold text-slate-900">Thêm phiếu thu chi</h3><p class="mt-1 text-sm text-slate-500">Phiếu mới sẽ chờ admin hoặc người có quyền duyệt.</p></div>
+        <div><h3 id="transaction-modal-title" class="text-lg font-semibold text-slate-900">Thêm phiếu thu chi</h3><p class="mt-1 text-sm text-slate-500"><% if (autoApproveIncome) { %>Phiếu thu sẽ được duyệt ngay sau khi Kế toán ghi nhận; phiếu chi vẫn cần duyệt.<% } else { %>Phiếu mới sẽ chờ admin hoặc người có quyền duyệt.<% } %></p></div>
         <button type="button" data-modal-hide="transaction-modal" class="icon-button" aria-label="Đóng"><i data-lucide="x" class="h-5 w-5"></i></button>
       </div>
       <form id="transaction-form" method="post" action="/transactions" class="space-y-4 p-6">
@@ -148,6 +152,9 @@
           <div id="transaction-customer-container"><label for="transaction-customer" class="form-label">Khách hàng liên quan</label>
             <select id="transaction-customer" name="customerId" class="form-input"><option value="">Không liên kết</option><% customers.forEach((customer) => { %><option value="<%= customer.id %>"><%= customer.name %></option><% }) %></select>
           </div>
+        </div>
+        <div id="transaction-warehouse-container" class="hidden"><label for="transaction-warehouse" class="form-label">Kho xuất / nhập *</label>
+          <select id="transaction-warehouse" name="warehouseId" required disabled class="form-input"><% warehouses.forEach((warehouse) => { %><option value="<%= warehouse.id %>"><%= warehouse.name %></option><% }) %></select>
         </div>
         <div id="transaction-party-container" class="hidden"><label for="transaction-party-name" class="form-label">Nhà cung cấp</label><input id="transaction-party-name" name="partyName" maxlength="160" class="form-input"></div>
         <div id="transaction-sales-container" class="hidden" data-can-create-sales="<%= canCreateInventorySales %>" data-products="<%= JSON.stringify(productsForForms) %>">
