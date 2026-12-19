@@ -1245,6 +1245,7 @@ test('links inventory documents to cashbook and limits cost visibility', async (
   assert.match(initialInventoryHtml, /<select id="inventory-category"/);
   assert.match(initialInventoryHtml, /<select id="inventory-unit"/);
   assert.match(initialInventoryHtml, /role="tablist"/);
+  assert.match(initialInventoryHtml, /action="\/inventory\/warehouses"/);
   assert.match(
     initialInventoryHtml,
     /id="inventory-products-tab"[^>]*aria-selected="true"/,
@@ -1336,6 +1337,67 @@ test('links inventory documents to cashbook and limits cost visibility', async (
     .prepare("SELECT id, sku FROM products WHERE name = 'Sản phẩm kế toán'")
     .get();
   assert.match(accountantProduct.sku, /^TRIADU\d{4}$/);
+  const warehouseCreateResponse = await postForm(
+    baseUrl,
+    '/inventory/warehouses',
+    managerCookie,
+    managerCsrfToken,
+    { name: 'Kho Đà Nẵng' },
+  );
+  assert.equal(warehouseCreateResponse.status, 302);
+  const createdWarehouse = db
+    .prepare('SELECT id FROM warehouses WHERE name = ?')
+    .get('Kho Đà Nẵng');
+  assert.equal(
+    db
+      .prepare(
+        'SELECT COUNT(*) AS count FROM product_warehouse_stock WHERE warehouse_id = ?',
+      )
+      .get(createdWarehouse.id).count,
+    db.prepare('SELECT COUNT(*) AS count FROM products').get().count,
+  );
+  const duplicateWarehouseResponse = await postForm(
+    baseUrl,
+    '/inventory/warehouses',
+    managerCookie,
+    managerCsrfToken,
+    { name: 'Kho Đà Nẵng' },
+  );
+  assert.equal(duplicateWarehouseResponse.status, 409);
+  const warehouseRenameResponse = await postForm(
+    baseUrl,
+    `/inventory/warehouses/${createdWarehouse.id}`,
+    managerCookie,
+    managerCsrfToken,
+    { name: 'Kho Đà Nẵng mới' },
+  );
+  assert.equal(warehouseRenameResponse.status, 302);
+  assert.equal(
+    db
+      .prepare('SELECT name FROM warehouses WHERE id = ?')
+      .get(createdWarehouse.id).name,
+    'Kho Đà Nẵng mới',
+  );
+  const warehouseDeleteResponse = await postForm(
+    baseUrl,
+    `/inventory/warehouses/${createdWarehouse.id}/delete`,
+    managerCookie,
+    managerCsrfToken,
+  );
+  assert.equal(warehouseDeleteResponse.status, 302);
+  assert.equal(
+    db.prepare('SELECT 1 FROM warehouses WHERE id = ?')
+      .get(createdWarehouse.id),
+    undefined,
+  );
+  assert.equal(
+    db
+      .prepare(
+        'SELECT 1 FROM product_warehouse_stock WHERE warehouse_id = ? LIMIT 1',
+      )
+      .get(createdWarehouse.id),
+    undefined,
+  );
   const updateProductResponse = await postForm(
     baseUrl,
     `/inventory/products/${accountantProduct.id}`,
@@ -2118,6 +2180,13 @@ test('links inventory documents to cashbook and limits cost visibility', async (
     },
   );
   assert.equal(transferResponse.status, 302);
+  const deleteUsedWarehouseResponse = await postForm(
+    baseUrl,
+    `/inventory/warehouses/${warehouseIds[0]}/delete`,
+    managerCookie,
+    managerCsrfToken,
+  );
+  assert.equal(deleteUsedWarehouseResponse.status, 409);
   assert.deepEqual(
     db
       .prepare(
@@ -2271,6 +2340,25 @@ test('preserves CRM records and inventory options during migrations', () => {
         .prepare("SELECT category, unit FROM products WHERE sku = 'LEGACY-001'")
         .get(),
       { category: 'Nhóm cũ', unit: 'Thùng carton' },
+    );
+    const hoChiMinhWarehouseId = migratedDb
+      .prepare("SELECT id FROM warehouses WHERE name = 'Kho TP HCM'")
+      .get().id;
+    migratedDb
+      .prepare('DELETE FROM product_warehouse_stock WHERE warehouse_id = ?')
+      .run(hoChiMinhWarehouseId);
+    migratedDb
+      .prepare('DELETE FROM warehouses WHERE id = ?')
+      .run(hoChiMinhWarehouseId);
+    migratedDb.close();
+    migratedDb = createDatabase({
+      adminPass,
+      adminUser,
+      databasePath: temporaryDirectory,
+    });
+    assert.deepEqual(
+      migratedDb.prepare('SELECT name FROM warehouses ORDER BY id').all(),
+      [{ name: 'Kho Hà Nội' }],
     );
   } finally {
     migratedDb.close();
@@ -2694,9 +2782,14 @@ test('uses transaction categories by type and removes customer links from expens
     headers: { cookie: adminCookie },
   });
   const transactionHtml = await transactionPage.text();
+  const expensePage = await fetch(`${baseUrl}/transactions?type=CHI`, {
+    headers: { cookie: adminCookie },
+  });
+  const expenseHtml = await expensePage.text();
 
   assert.equal(invalidExpenseResponse.status, 400);
   assert.equal(createExpenseResponse.status, 302);
+  assert.match(expenseHtml, /data-default-transaction-type="CHI"/);
   assert.deepEqual(expense, {
     type: 'CHI',
     category: 'Văn phòng',

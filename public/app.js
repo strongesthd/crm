@@ -706,6 +706,8 @@
         isEditing = false;
         editingDocumentType = '';
         transactionForm.reset();
+        typeInput.value =
+          button.dataset.defaultTransactionType === 'CHI' ? 'CHI' : 'THU';
         transactionForm.action = '/transactions';
         typeInput.name = 'type';
         typeInput.disabled = false;
@@ -718,7 +720,7 @@
         partyNameInput.value = '';
         salesLines.replaceChildren();
         dateInput.value = new Date().toISOString().slice(0, 10);
-        updateTransactionType(categoriesByType.THU[0]);
+        updateTransactionType(categoriesByType[typeInput.value][0]);
         modalTitle.textContent = 'Thêm giao dịch';
       });
     });

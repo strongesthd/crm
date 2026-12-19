@@ -7,7 +7,7 @@
   <% if (canManageInventory) { %>
     <div class="flex flex-wrap gap-2">
       <button type="button" data-modal-target="inventory-options-modal" data-modal-toggle="inventory-options-modal" class="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">
-        <i data-lucide="list-plus" class="h-4 w-4"></i>Danh mục & đơn vị
+        <i data-lucide="list-plus" class="h-4 w-4"></i>Kho, danh mục & đơn vị
       </button>
       <button type="button" data-modal-target="inventory-document-modal" data-modal-toggle="inventory-document-modal" class="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50" data-document-type="PURCHASE">
         <i data-lucide="package-plus" class="h-4 w-4 text-emerald-600"></i>Nhập kho
@@ -193,13 +193,42 @@
 <% } %>
 <% if (canManageInventory) { %>
 <div id="inventory-options-modal" tabindex="-1" aria-hidden="true" class="fixed left-0 right-0 top-0 z-50 hidden h-[calc(100%-1rem)] max-h-full w-full items-center justify-center overflow-y-auto overflow-x-hidden p-4 md:inset-0">
-  <div class="relative max-h-full w-full max-w-3xl">
+  <div class="relative max-h-full w-full max-w-6xl">
     <div class="relative rounded-2xl bg-white shadow-xl">
       <div class="flex items-center justify-between border-b border-slate-100 px-6 py-4">
-        <div><h3 class="text-lg font-semibold text-slate-900">Quản lý danh mục và đơn vị tính</h3><p class="mt-1 text-sm text-slate-500">Chỉ xóa được lựa chọn chưa được hàng hóa nào sử dụng.</p></div>
+        <div><h3 class="text-lg font-semibold text-slate-900">Quản lý kho, danh mục và đơn vị tính</h3><p class="mt-1 text-sm text-slate-500">Không xóa kho còn tồn hoặc có lịch sử; danh mục và đơn vị đang được hàng hóa sử dụng cũng được giữ lại.</p></div>
         <button type="button" data-modal-hide="inventory-options-modal" class="icon-button" aria-label="Đóng"><i data-lucide="x" class="h-5 w-5"></i></button>
       </div>
-      <div class="grid gap-6 p-6 md:grid-cols-2">
+      <div class="grid gap-6 p-6 md:grid-cols-3">
+        <section>
+          <h4 class="mb-3 text-sm font-semibold text-slate-800">Kho hàng</h4>
+          <form method="post" action="/inventory/warehouses" class="mb-4 flex gap-2">
+            <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+            <input name="name" required maxlength="100" class="form-input" placeholder="Tên kho mới" aria-label="Tên kho mới">
+            <button type="submit" class="shrink-0 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-700">Thêm</button>
+          </form>
+          <ul class="divide-y divide-slate-100 rounded-lg border border-slate-200">
+            <% warehouses.forEach((warehouse) => { %>
+              <li class="space-y-2 px-3 py-3">
+                <form method="post" action="/inventory/warehouses/<%= warehouse.id %>" class="flex gap-2">
+                  <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+                  <input name="name" required maxlength="100" class="form-input min-w-0" value="<%= warehouse.name %>" aria-label="Tên kho">
+                  <button type="submit" class="shrink-0 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50">Lưu</button>
+                </form>
+                <div class="flex justify-end">
+                  <% if (warehouse.canDelete) { %>
+                    <form method="post" action="/inventory/warehouses/<%= warehouse.id %>/delete" data-confirm-delete data-confirm-message="Xóa kho <%= warehouse.name %>?">
+                      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+                      <button type="submit" class="text-xs font-semibold text-rose-600 hover:text-rose-700">Xóa kho</button>
+                    </form>
+                  <% } else { %>
+                    <span class="text-right text-xs text-slate-400"><%= warehouse.deleteReason %></span>
+                  <% } %>
+                </div>
+              </li>
+            <% }) %>
+          </ul>
+        </section>
         <section>
           <h4 class="mb-3 text-sm font-semibold text-slate-800">Danh mục</h4>
           <form method="post" action="/inventory/options/categories" class="mb-4 flex gap-2">

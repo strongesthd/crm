@@ -39,8 +39,34 @@ const createInventoryRouter = (db) => {
     const canCreateSale = isSale || canManageInventory;
     const today = new Date().toISOString().slice(0, 10);
     const warehouses = db
-      .prepare('SELECT id, name FROM warehouses ORDER BY id')
+      .prepare(
+        `SELECT w.id, w.name,
+          (SELECT COUNT(*) FROM inventory_documents d
+           WHERE d.warehouse_id = w.id) AS document_count,
+          (SELECT COUNT(*) FROM inventory_transfers t
+           WHERE t.source_warehouse_id = w.id
+              OR t.destination_warehouse_id = w.id) AS transfer_count,
+          (SELECT COUNT(*) FROM product_warehouse_stock s
+           WHERE s.warehouse_id = w.id AND s.quantity > 0) AS stocked_product_count
+         FROM warehouses w
+         ORDER BY w.id`,
+      )
       .all();
+    for (const warehouse of warehouses) {
+      warehouse.canDelete =
+        warehouses.length > 1 &&
+        warehouse.document_count === 0 &&
+        warehouse.transfer_count === 0 &&
+        warehouse.stocked_product_count === 0;
+      warehouse.deleteReason =
+        warehouse.document_count > 0 || warehouse.transfer_count > 0
+          ? 'Đã có chứng từ hoặc lịch sử điều chuyển'
+          : warehouse.stocked_product_count > 0
+            ? 'Còn hàng tồn'
+            : warehouses.length === 1
+              ? 'Phải giữ lại ít nhất một kho'
+              : '';
+    }
     const stockByProductId = new Map();
     for (const stock of db
       .prepare(
@@ -268,6 +294,127 @@ const createInventoryRouter = (db) => {
       autoApproveReceipts: req.currentUser.role === 'accountant',
     });
   });
+
+  router.post(
+    '/warehouses',
+    requireRoles(...INVENTORY_ROLES),
+    (req, res) => {
+      const name = readText(req.body.name, 'Tên kho', 100);
+      const createWarehouse = db.transaction(() => {
+        const warehouseId = Number(
+          db
+            .prepare('INSERT INTO warehouses (name) VALUES (?)')
+            .run(name).lastInsertRowid,
+        );
+        db.prepare(
+          `INSERT INTO product_warehouse_stock (product_id, warehouse_id, quantity)
+           SELECT id, ?, 0 FROM products`,
+        ).run(warehouseId);
+      });
+
+      try {
+        createWarehouse.immediate();
+      } catch (error) {
+        if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+          throw createHttpError(409, 'Tên kho này đã tồn tại.');
+        }
+
+        throw error;
+      }
+
+      setFlash(req, 'success', `Đã thêm kho "${name}".`);
+      res.redirect('/inventory?manageOptions=1');
+    },
+  );
+
+  router.post(
+    '/warehouses/:id',
+    requireRoles(...INVENTORY_ROLES),
+    (req, res) => {
+      const warehouseId = parseRecordId(req.params.id);
+      const name = readText(req.body.name, 'Tên kho', 100);
+      const existingWarehouse = db
+        .prepare('SELECT id FROM warehouses WHERE id = ?')
+        .get(warehouseId);
+
+      if (!existingWarehouse) {
+        throw createHttpError(404, 'Không tìm thấy kho cần sửa.');
+      }
+
+      try {
+        db.prepare('UPDATE warehouses SET name = ? WHERE id = ?').run(
+          name,
+          warehouseId,
+        );
+      } catch (error) {
+        if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+          throw createHttpError(409, 'Tên kho này đã tồn tại.');
+        }
+
+        throw error;
+      }
+
+      setFlash(req, 'success', `Đã cập nhật tên kho thành "${name}".`);
+      res.redirect('/inventory?manageOptions=1');
+    },
+  );
+
+  router.post(
+    '/warehouses/:id/delete',
+    requireRoles(...INVENTORY_ROLES),
+    (req, res) => {
+      const warehouseId = parseRecordId(req.params.id);
+      const deleteWarehouse = db.transaction(() => {
+        const warehouse = db
+          .prepare('SELECT id, name FROM warehouses WHERE id = ?')
+          .get(warehouseId);
+
+        if (!warehouse) {
+          throw createHttpError(404, 'Không tìm thấy kho cần xóa.');
+        }
+
+        const warehouseCount = db
+          .prepare('SELECT COUNT(*) AS count FROM warehouses')
+          .get().count;
+        if (warehouseCount <= 1) {
+          throw createHttpError(409, 'Phải giữ lại ít nhất một kho.');
+        }
+
+        const usage = db
+          .prepare(
+            `SELECT
+              (SELECT COUNT(*) FROM inventory_documents
+               WHERE warehouse_id = ?) AS document_count,
+              (SELECT COUNT(*) FROM inventory_transfers
+               WHERE source_warehouse_id = ?
+                  OR destination_warehouse_id = ?) AS transfer_count,
+              (SELECT COUNT(*) FROM product_warehouse_stock
+               WHERE warehouse_id = ? AND quantity > 0) AS stocked_product_count`,
+          )
+          .get(warehouseId, warehouseId, warehouseId, warehouseId);
+        if (
+          usage.document_count > 0 ||
+          usage.transfer_count > 0 ||
+          usage.stocked_product_count > 0
+        ) {
+          throw createHttpError(
+            409,
+            `Không thể xóa kho "${warehouse.name}" vì kho còn hàng tồn hoặc đã có chứng từ/lịch sử điều chuyển.`,
+          );
+        }
+
+        db.prepare(
+          'DELETE FROM product_warehouse_stock WHERE warehouse_id = ?',
+        ).run(warehouseId);
+        db.prepare('DELETE FROM warehouses WHERE id = ?').run(warehouseId);
+        return warehouse.name;
+      });
+
+      const warehouseName = deleteWarehouse.immediate();
+      setFlash(req, 'success', `Đã xóa kho "${warehouseName}".`);
+      res.redirect('/inventory?manageOptions=1');
+    },
+  );
 
   router.post(
     '/options/:type',

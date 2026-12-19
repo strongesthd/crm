@@ -233,14 +233,19 @@ const createDatabase = ({ adminPass, adminUser, databasePath }) => {
     'warehouse_id',
     'INTEGER REFERENCES warehouses(id) ON DELETE RESTRICT',
   );
-  const insertWarehouse = db.prepare(
-    'INSERT OR IGNORE INTO warehouses (name) VALUES (?)',
-  );
-  insertWarehouse.run('Kho Hà Nội');
-  insertWarehouse.run('Kho TP HCM');
+  const warehouseCount = db
+    .prepare('SELECT COUNT(*) AS count FROM warehouses')
+    .get().count;
+  if (warehouseCount === 0) {
+    const insertWarehouse = db.prepare(
+      'INSERT INTO warehouses (name) VALUES (?)',
+    );
+    insertWarehouse.run('Kho Hà Nội');
+    insertWarehouse.run('Kho TP HCM');
+  }
   const defaultWarehouseId = db
-    .prepare('SELECT id FROM warehouses WHERE name = ?')
-    .get('Kho Hà Nội').id;
+    .prepare('SELECT id FROM warehouses ORDER BY id LIMIT 1')
+    .get().id;
   db.prepare(
     `INSERT OR IGNORE INTO product_warehouse_stock
       (product_id, warehouse_id, quantity)

@@ -8,7 +8,7 @@
     <a href="<%= csvUrl %>" class="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">
       <i data-lucide="file-spreadsheet" class="h-4 w-4 text-emerald-600"></i>Xuất Excel (CSV)
     </a>
-    <button type="button" data-modal-target="transaction-modal" data-modal-toggle="transaction-modal" data-transaction-create class="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700">
+    <button type="button" data-modal-target="transaction-modal" data-modal-toggle="transaction-modal" data-transaction-create data-default-transaction-type="<%= filters.type %>" class="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700">
       <i data-lucide="plus" class="h-4 w-4"></i>Thêm giao dịch
     </button>
   </div>
