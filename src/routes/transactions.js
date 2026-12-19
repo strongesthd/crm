@@ -32,6 +32,22 @@ const createTransactionsRouter = (db) => {
       filters,
       req.currentUser,
     );
+    const totalConditions = [...conditions];
+    if (!canViewInventoryCosts) {
+      totalConditions.push(
+        `NOT EXISTS (
+          SELECT 1 FROM inventory_documents hidden_inventory
+          WHERE hidden_inventory.transaction_id = t.id
+            AND hidden_inventory.document_type = 'PURCHASE'
+        )`,
+      );
+    }
+    const totalAmount = db
+      .prepare(
+        `SELECT COALESCE(SUM(t.amount), 0) AS amount FROM transactions t
+         ${totalConditions.length > 0 ? `WHERE ${totalConditions.join(' AND ')}` : ''}`,
+      )
+      .get(...parameters).amount;
     const totalItems = db
       .prepare(
         `SELECT COUNT(*) AS count FROM transactions t
@@ -216,6 +232,7 @@ const createTransactionsRouter = (db) => {
       activePage: 'transactions',
       transactions,
       pagination,
+      formattedTotalAmount: formatCurrency(totalAmount),
       customers,
       filters,
       csvUrl: `/transactions/export.csv?${new URLSearchParams(

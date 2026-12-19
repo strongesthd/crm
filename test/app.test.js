@@ -2772,6 +2772,21 @@ test('uses transaction categories by type and removes customer links from expens
       customerId: String(customerId),
     },
   );
+  const createIncomeResponse = await postForm(
+    baseUrl,
+    '/transactions',
+    adminCookie,
+    csrfToken,
+    {
+      type: 'THU',
+      amount: '125000',
+      category: 'Dịch vụ',
+      description: 'Thu dịch vụ',
+      transactionDate,
+      paymentStatus: 'Đã thanh toán',
+      customerId: String(customerId),
+    },
+  );
   const expense = db
     .prepare(
       `SELECT type, category, customer_id, approval_status
@@ -2789,7 +2804,12 @@ test('uses transaction categories by type and removes customer links from expens
 
   assert.equal(invalidExpenseResponse.status, 400);
   assert.equal(createExpenseResponse.status, 302);
+  assert.equal(createIncomeResponse.status, 302);
   assert.match(expenseHtml, /data-default-transaction-type="CHI"/);
+  assert.match(transactionHtml, /Tổng phiếu thu \(theo bộ lọc\)/);
+  assert.match(transactionHtml, /\+125\.000/);
+  assert.match(expenseHtml, /Tổng phiếu chi \(theo bộ lọc\)/);
+  assert.match(expenseHtml, /−25\.000/);
   assert.deepEqual(expense, {
     type: 'CHI',
     category: 'Văn phòng',

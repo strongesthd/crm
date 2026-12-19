@@ -112,6 +112,17 @@
             </tr>
           <% }) %>
         </tbody>
+        <tfoot>
+          <tr class="border-t border-slate-200 bg-slate-50">
+            <td colspan="4" class="py-4 text-right text-sm font-semibold text-slate-700">
+              <%= canViewInventoryCosts ? `Tổng phiếu ${filters.type === 'THU' ? 'thu' : 'chi'} (theo bộ lọc)` : 'Tổng tiền hiển thị' %>
+            </td>
+            <td class="whitespace-nowrap py-4 font-bold <%= filters.type === 'THU' ? 'text-emerald-700' : 'text-rose-700' %>">
+              <%= filters.type === 'THU' ? '+' : '−' %><%= formattedTotalAmount %>
+            </td>
+            <td colspan="3"></td>
+          </tr>
+        </tfoot>
       </table>
     </div>
   <% } %>
