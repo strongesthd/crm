@@ -37,14 +37,27 @@ const applyInventoryDocumentApproval = (db, transactionId, userId) => {
     );
     const insufficientStock = items.find((item) => {
       const product = productsById.get(item.product_id);
+      const reservedTransferQuantity = db
+        .prepare(
+          `SELECT COALESCE(SUM(i.quantity), 0) AS quantity
+           FROM inventory_transfer_items i
+           JOIN inventory_transfers t ON t.id = i.transfer_id
+           WHERE t.approval_status = 'PENDING'
+             AND t.source_warehouse_id = ? AND i.product_id = ?`,
+        )
+        .get(document.warehouse_id, item.product_id).quantity;
 
-      return !product || product.warehouse_quantity + 0.000001 < item.quantity;
+      return (
+        !product ||
+        product.warehouse_quantity - reservedTransferQuantity + 0.000001 <
+          item.quantity
+      );
     });
 
     if (insufficientStock) {
       throw createHttpError(
         409,
-        'Không đủ tồn kho để duyệt đơn hàng. Hãy kiểm tra số lượng tồn trước khi duyệt.',
+        'Không đủ tồn khả dụng để duyệt đơn hàng sau khi giữ hàng cho phiếu điều chuyển đang chờ duyệt.',
       );
     }
 

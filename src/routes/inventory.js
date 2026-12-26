@@ -227,16 +227,27 @@ const createInventoryRouter = (db) => {
     });
     const transfers = db
       .prepare(
-        `SELECT t.id, t.transfer_date, t.note,
+        `SELECT t.id, t.transfer_date, t.note, t.approval_status,
           source.name AS source_warehouse_name,
           destination.name AS destination_warehouse_name,
           u.full_name AS creator_name,
+          reviewer.full_name AS reviewer_name,
+          receipt.id AS receipt_id,
+          receipt.receipt_date,
+          receipt.approval_status AS receipt_approval_status,
+          receiver.full_name AS receiver_name,
+          receipt_reviewer.full_name AS receipt_reviewer_name,
           COUNT(i.id) AS line_count,
           GROUP_CONCAT(i.product_name || ' × ' || i.quantity, ', ') AS item_summary
          FROM inventory_transfers t
          JOIN warehouses source ON source.id = t.source_warehouse_id
          JOIN warehouses destination ON destination.id = t.destination_warehouse_id
          LEFT JOIN users u ON u.id = t.created_by
+         LEFT JOIN users reviewer ON reviewer.id = t.reviewed_by
+         LEFT JOIN inventory_transfer_receipts receipt
+           ON receipt.transfer_id = t.id
+         LEFT JOIN users receiver ON receiver.id = receipt.received_by
+         LEFT JOIN users receipt_reviewer ON receipt_reviewer.id = receipt.reviewed_by
          LEFT JOIN inventory_transfer_items i ON i.transfer_id = t.id
          GROUP BY t.id
          ORDER BY t.transfer_date DESC, t.id DESC
@@ -286,6 +297,7 @@ const createInventoryRouter = (db) => {
         : [],
       documents,
       transfers,
+      canApproveTransfers: req.currentUser.isAdmin || req.currentUser.role === 'manager',
       customers,
       paymentStatuses: PAYMENT_STATUSES,
       canManageInventory,
@@ -946,41 +958,15 @@ const createInventoryRouter = (db) => {
     (req, res) => {
       const transfer = readTransfer(req.body, db);
       const createTransfer = db.transaction(() => {
-        const sourceStock = db.prepare(
-          `SELECT quantity FROM product_warehouse_stock
-           WHERE product_id = ? AND warehouse_id = ?`,
-        );
-        const pendingSales = db.prepare(
-          `SELECT COALESCE(SUM(i.quantity), 0) AS quantity
-           FROM inventory_document_items i
-           JOIN inventory_documents d ON d.id = i.document_id
-           WHERE d.document_type = 'SALE' AND d.approval_status = 'PENDING'
-             AND d.warehouse_id = ? AND i.product_id = ?`,
-        );
-
-        for (const item of transfer.items) {
-          const currentQuantity =
-            sourceStock.get(item.product.id, transfer.sourceWarehouseId)?.quantity || 0;
-          const reservedQuantity = pendingSales.get(
-            transfer.sourceWarehouseId,
-            item.product.id,
-          ).quantity;
-          const availableQuantity = currentQuantity - reservedQuantity;
-
-          if (availableQuantity + 0.000001 < item.quantity) {
-            throw createHttpError(
-              409,
-              `Không đủ tồn khả dụng tại kho nguồn cho ${item.product.name}. Còn ${formatQuantity(Math.max(0, availableQuantity))} ${item.product.unit}.`,
-            );
-          }
-        }
+        validateAvailableTransferStock(db, transfer);
 
         const transferId = Number(
           db
             .prepare(
               `INSERT INTO inventory_transfers
-                (transfer_date, source_warehouse_id, destination_warehouse_id, note, created_by)
-               VALUES (?, ?, ?, ?, ?)`,
+                (transfer_date, source_warehouse_id, destination_warehouse_id,
+                 note, created_by, approval_status)
+               VALUES (?, ?, ?, ?, ?, 'PENDING')`,
             )
             .run(
               transfer.date,
@@ -995,33 +981,7 @@ const createInventoryRouter = (db) => {
             (transfer_id, product_id, product_name, sku, unit, quantity)
            VALUES (?, ?, ?, ?, ?, ?)`,
         );
-        const decreaseSource = db.prepare(
-          `UPDATE product_warehouse_stock
-           SET quantity = ROUND(quantity - ?, 3)
-           WHERE product_id = ? AND warehouse_id = ? AND quantity + 0.000001 >= ?`,
-        );
-        const increaseDestination = db.prepare(
-          `INSERT INTO product_warehouse_stock (product_id, warehouse_id, quantity)
-           VALUES (?, ?, ?)
-           ON CONFLICT(product_id, warehouse_id)
-           DO UPDATE SET quantity = ROUND(quantity + excluded.quantity, 3)`,
-        );
-
         for (const item of transfer.items) {
-          const result = decreaseSource.run(
-            item.quantity,
-            item.product.id,
-            transfer.sourceWarehouseId,
-            item.quantity,
-          );
-          if (result.changes === 0) {
-            throw createHttpError(409, 'Tồn kho nguồn vừa thay đổi. Vui lòng tải lại và thử lại.');
-          }
-          increaseDestination.run(
-            item.product.id,
-            transfer.destinationWarehouseId,
-            item.quantity,
-          );
           insertItem.run(
             transferId,
             item.product.id,
@@ -1036,7 +996,191 @@ const createInventoryRouter = (db) => {
       });
 
       const transferId = createTransfer.immediate();
-      setFlash(req, 'success', `Đã chuyển hàng thành công · phiếu điều chuyển #${transferId}.`);
+      setFlash(req, 'success', `Đã tạo phiếu điều chuyển #${transferId}, đang chờ duyệt.`);
+      res.redirect('/inventory?tab=transfers');
+    },
+  );
+
+  router.post(
+    '/transfers/:id/receive',
+    requireRoles(...INVENTORY_ROLES),
+    (req, res) => {
+      const transferId = parseRecordId(req.params.id);
+      const createReceipt = db.transaction(() => {
+        const transfer = db
+          .prepare(
+            `SELECT id, approval_status
+             FROM inventory_transfers
+             WHERE id = ?`,
+          )
+          .get(transferId);
+        if (!transfer) {
+          throw createHttpError(404, 'Không tìm thấy phiếu điều chuyển.');
+        }
+        if (transfer.approval_status !== 'PENDING') {
+          throw createHttpError(409, 'Phiếu điều chuyển đã được hoàn tất.');
+        }
+        const existingReceipt = db
+          .prepare(
+            'SELECT id FROM inventory_transfer_receipts WHERE transfer_id = ?',
+          )
+          .get(transferId);
+        if (existingReceipt) {
+          throw createHttpError(409, 'Phiếu nhập nhận hàng đã được tạo.');
+        }
+
+        const itemCount = db
+          .prepare(
+            `SELECT COUNT(*) AS count FROM inventory_transfer_items
+             WHERE transfer_id = ? AND product_id IS NOT NULL`,
+          )
+          .get(transferId).count;
+        const totalItemCount = db
+          .prepare(
+            'SELECT COUNT(*) AS count FROM inventory_transfer_items WHERE transfer_id = ?',
+          )
+          .get(transferId).count;
+        if (itemCount === 0 || itemCount !== totalItemCount) {
+          throw createHttpError(
+            409,
+            'Phiếu điều chuyển không còn hàng hóa hợp lệ để nhận.',
+          );
+        }
+
+        return Number(
+          db
+            .prepare(
+              `INSERT INTO inventory_transfer_receipts
+                (transfer_id, receipt_date, received_by)
+               VALUES (?, ?, ?)`,
+            )
+            .run(
+              transferId,
+              new Date().toISOString().slice(0, 10),
+              req.currentUser.id,
+            ).lastInsertRowid,
+        );
+      });
+
+      createReceipt.immediate();
+      setFlash(
+        req,
+        'success',
+        `Đã tạo phiếu nhập nhận hàng cho phiếu điều chuyển #${transferId}; đang chờ duyệt.`,
+      );
+      res.redirect('/inventory?tab=transfers');
+    },
+  );
+
+  router.post(
+    '/transfer-receipts/:id/approve',
+    requireRoles('admin', 'manager'),
+    (req, res) => {
+      const receiptId = parseRecordId(req.params.id);
+      const approveReceipt = db.transaction(() => {
+        const receipt = db
+          .prepare(
+            `SELECT r.id, r.transfer_id, r.approval_status,
+              t.source_warehouse_id, t.destination_warehouse_id,
+              t.approval_status AS transfer_approval_status
+             FROM inventory_transfer_receipts r
+             JOIN inventory_transfers t ON t.id = r.transfer_id
+             WHERE r.id = ?`,
+          )
+          .get(receiptId);
+        if (!receipt) {
+          throw createHttpError(404, 'Không tìm thấy phiếu nhập nhận hàng.');
+        }
+        if (
+          receipt.approval_status !== 'PENDING' ||
+          receipt.transfer_approval_status !== 'PENDING'
+        ) {
+          throw createHttpError(409, 'Phiếu nhập nhận hàng đã được xử lý.');
+        }
+
+        const items = db
+          .prepare(
+            `SELECT product_id, product_name, unit, quantity
+             FROM inventory_transfer_items WHERE transfer_id = ?`,
+          )
+          .all(receipt.transfer_id);
+        if (items.length === 0 || items.some((item) => item.product_id === null)) {
+          throw createHttpError(
+            409,
+            'Phiếu điều chuyển không còn hàng hóa hợp lệ để duyệt.',
+          );
+        }
+
+        validateAvailableTransferStock(
+          db,
+          {
+            items: items.map((item) => ({
+              product: {
+                id: item.product_id,
+                name: item.product_name,
+                unit: item.unit,
+              },
+              quantity: item.quantity,
+            })),
+            sourceWarehouseId: receipt.source_warehouse_id,
+          },
+          receipt.transfer_id,
+        );
+
+        const decreaseSource = db.prepare(
+          `UPDATE product_warehouse_stock
+           SET quantity = ROUND(quantity - ?, 3)
+           WHERE product_id = ? AND warehouse_id = ? AND quantity + 0.000001 >= ?`,
+        );
+        const increaseDestination = db.prepare(
+          `INSERT INTO product_warehouse_stock (product_id, warehouse_id, quantity)
+           VALUES (?, ?, ?)
+           ON CONFLICT(product_id, warehouse_id)
+           DO UPDATE SET quantity = ROUND(quantity + excluded.quantity, 3)`,
+        );
+        for (const item of items) {
+          const result = decreaseSource.run(
+            item.quantity,
+            item.product_id,
+            receipt.source_warehouse_id,
+            item.quantity,
+          );
+          if (result.changes === 0) {
+            throw createHttpError(
+              409,
+              'Tồn kho nguồn vừa thay đổi. Vui lòng kiểm tra tồn kho trước khi duyệt lại.',
+            );
+          }
+          increaseDestination.run(
+            item.product_id,
+            receipt.destination_warehouse_id,
+            item.quantity,
+          );
+        }
+
+        db.prepare(
+          `UPDATE inventory_transfers
+           SET approval_status = 'APPROVED', reviewed_by = ?
+           WHERE id = ? AND approval_status = 'PENDING'`,
+        ).run(req.currentUser.id, receipt.transfer_id);
+        const result = db
+          .prepare(
+            `UPDATE inventory_transfer_receipts
+             SET approval_status = 'APPROVED', reviewed_by = ?
+             WHERE id = ? AND approval_status = 'PENDING'`,
+          )
+          .run(req.currentUser.id, receiptId);
+        if (result.changes === 0) {
+          throw createHttpError(409, 'Phiếu nhập nhận hàng đã được duyệt trước đó.');
+        }
+      });
+
+      approveReceipt.immediate();
+      setFlash(
+        req,
+        'success',
+        'Đã duyệt phiếu nhập nhận hàng và cập nhật tồn kho hai kho.',
+      );
       res.redirect('/inventory?tab=transfers');
     },
   );
@@ -1349,8 +1493,20 @@ const validateAvailableStock = (db, document, excludedDocumentId = null) => {
     excludedDocumentId === null
       ? pendingSalesQuery.all(document.warehouseId)
       : pendingSalesQuery.all(document.warehouseId, excludedDocumentId);
+  const pendingTransfersQuery = db.prepare(
+    `SELECT i.product_id, SUM(i.quantity) AS quantity
+     FROM inventory_transfer_items i
+     JOIN inventory_transfers t ON t.id = i.transfer_id
+     WHERE t.approval_status = 'PENDING'
+       AND t.source_warehouse_id = ?
+     GROUP BY i.product_id`,
+  );
+  const pendingTransfers = pendingTransfersQuery.all(document.warehouseId);
   const pendingByProductId = new Map(
     pendingSales.map((item) => [item.product_id, item.quantity]),
+  );
+  const pendingTransfersByProductId = new Map(
+    pendingTransfers.map((item) => [item.product_id, item.quantity]),
   );
 
   for (const item of document.items) {
@@ -1361,12 +1517,68 @@ const validateAvailableStock = (db, document, excludedDocumentId = null) => {
       )
       .get(item.product.id, document.warehouseId)?.quantity || 0;
     const available =
-      stock - (pendingByProductId.get(item.product.id) || 0);
+      stock -
+      (pendingByProductId.get(item.product.id) || 0) -
+      (pendingTransfersByProductId.get(item.product.id) || 0);
 
     if (available + 0.000001 < item.quantity) {
       throw createHttpError(
         409,
         `Không đủ tồn kho cho ${item.product.name}. Tồn khả dụng: ${formatQuantity(Math.max(0, available))} ${item.product.unit}.`,
+      );
+    }
+  }
+};
+
+const validateAvailableTransferStock = (
+  db,
+  transfer,
+  excludedTransferId = null,
+) => {
+  const pendingSales = db.prepare(
+    `SELECT COALESCE(SUM(i.quantity), 0) AS quantity
+     FROM inventory_document_items i
+     JOIN inventory_documents d ON d.id = i.document_id
+     WHERE d.document_type = 'SALE' AND d.approval_status = 'PENDING'
+       AND d.warehouse_id = ? AND i.product_id = ?`,
+  );
+  const pendingTransfers = db.prepare(
+    `SELECT COALESCE(SUM(i.quantity), 0) AS quantity
+     FROM inventory_transfer_items i
+     JOIN inventory_transfers t ON t.id = i.transfer_id
+     WHERE t.approval_status = 'PENDING'
+       AND t.source_warehouse_id = ? AND i.product_id = ?
+       ${excludedTransferId === null ? '' : 'AND t.id <> ?'}`,
+  );
+
+  for (const item of transfer.items) {
+    const stock =
+      db
+        .prepare(
+          `SELECT quantity FROM product_warehouse_stock
+           WHERE product_id = ? AND warehouse_id = ?`,
+        )
+        .get(item.product.id, transfer.sourceWarehouseId)?.quantity || 0;
+    const reservedSales = pendingSales.get(
+      transfer.sourceWarehouseId,
+      item.product.id,
+    ).quantity;
+    const pendingTransferParameters = [
+      transfer.sourceWarehouseId,
+      item.product.id,
+    ];
+    if (excludedTransferId !== null) {
+      pendingTransferParameters.push(excludedTransferId);
+    }
+    const reservedTransfers = pendingTransfers.get(
+      ...pendingTransferParameters,
+    ).quantity;
+    const available = stock - reservedSales - reservedTransfers;
+
+    if (available + 0.000001 < item.quantity) {
+      throw createHttpError(
+        409,
+        `Không đủ tồn khả dụng tại kho nguồn cho ${item.product.name}. Còn ${formatQuantity(Math.max(0, available))} ${item.product.unit}.`,
       );
     }
   }

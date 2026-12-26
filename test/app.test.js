@@ -2180,6 +2180,106 @@ test('links inventory documents to cashbook and limits cost visibility', async (
     },
   );
   assert.equal(transferResponse.status, 302);
+  const pendingTransfer = db
+    .prepare(
+      `SELECT id, approval_status FROM inventory_transfers
+       WHERE note = 'Bổ sung kho TP HCM'`,
+    )
+    .get();
+  assert.equal(pendingTransfer.approval_status, 'PENDING');
+  const pendingTransferPage = await fetch(
+    `${baseUrl}/inventory?tab=transfers`,
+    { headers: { cookie: managerCookie } },
+  );
+  const pendingTransferHtml = await pendingTransferPage.text();
+  assert.match(
+    pendingTransferHtml,
+    new RegExp(`action="/inventory/transfers/${pendingTransfer.id}/receive"`),
+  );
+  assert.match(pendingTransferHtml, /Tạo phiếu nhập nhận/);
+  assert.deepEqual(
+    db
+      .prepare(
+        `SELECT warehouse_id, quantity FROM product_warehouse_stock
+         WHERE product_id = ? ORDER BY warehouse_id`,
+      )
+      .all(productId),
+    [
+      { warehouse_id: warehouseIds[0], quantity: 8 },
+      { warehouse_id: warehouseIds[1], quantity: 0 },
+    ],
+  );
+  const receiveTransferResponse = await postForm(
+    baseUrl,
+    `/inventory/transfers/${pendingTransfer.id}/receive`,
+    managerCookie,
+    managerCsrfToken,
+  );
+  assert.equal(receiveTransferResponse.status, 302);
+  const transferReceipt = db
+    .prepare(
+      `SELECT id, approval_status FROM inventory_transfer_receipts
+       WHERE transfer_id = ?`,
+    )
+    .get(pendingTransfer.id);
+  assert.equal(transferReceipt.approval_status, 'PENDING');
+  const receiptPage = await fetch(`${baseUrl}/inventory?tab=transfers`, {
+    headers: { cookie: managerCookie },
+  });
+  assert.match(
+    await receiptPage.text(),
+    new RegExp(
+      `action="/inventory/transfer-receipts/${transferReceipt.id}/approve"`,
+    ),
+  );
+  assert.deepEqual(
+    db
+      .prepare(
+        `SELECT warehouse_id, quantity FROM product_warehouse_stock
+         WHERE product_id = ? ORDER BY warehouse_id`,
+      )
+      .all(productId),
+    [
+      { warehouse_id: warehouseIds[0], quantity: 8 },
+      { warehouse_id: warehouseIds[1], quantity: 0 },
+    ],
+  );
+  const approveReceiptResponse = await postForm(
+    baseUrl,
+    `/inventory/transfer-receipts/${transferReceipt.id}/approve`,
+    managerCookie,
+    managerCsrfToken,
+  );
+  assert.equal(approveReceiptResponse.status, 302);
+  assert.deepEqual(
+    db
+      .prepare(
+        `SELECT t.approval_status, t.reviewed_by,
+          r.approval_status AS receipt_approval_status,
+          r.reviewed_by AS receipt_reviewed_by
+         FROM inventory_transfers t
+         JOIN inventory_transfer_receipts r ON r.transfer_id = t.id
+         WHERE t.id = ?`,
+      )
+      .get(pendingTransfer.id),
+    {
+      approval_status: 'APPROVED',
+      reviewed_by: db
+        .prepare("SELECT id FROM users WHERE username = 'inventory.manager'")
+        .get().id,
+      receipt_approval_status: 'APPROVED',
+      receipt_reviewed_by: db
+        .prepare("SELECT id FROM users WHERE username = 'inventory.manager'")
+        .get().id,
+    },
+  );
+  const repeatedApproveReceiptResponse = await postForm(
+    baseUrl,
+    `/inventory/transfer-receipts/${transferReceipt.id}/approve`,
+    managerCookie,
+    managerCsrfToken,
+  );
+  assert.equal(repeatedApproveReceiptResponse.status, 409);
   const deleteUsedWarehouseResponse = await postForm(
     baseUrl,
     `/inventory/warehouses/${warehouseIds[0]}/delete`,

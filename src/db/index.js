@@ -182,6 +182,9 @@ const createDatabase = ({ adminPass, adminUser, databasePath }) => {
       destination_warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
       note TEXT NOT NULL DEFAULT '',
       created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      approval_status TEXT NOT NULL DEFAULT 'APPROVED'
+        CHECK (approval_status IN ('PENDING', 'APPROVED')),
+      reviewed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       CHECK (source_warehouse_id <> destination_warehouse_id)
     );
@@ -194,6 +197,18 @@ const createDatabase = ({ adminPass, adminUser, databasePath }) => {
       sku TEXT NOT NULL,
       unit TEXT NOT NULL,
       quantity REAL NOT NULL CHECK (quantity > 0)
+    );
+
+    CREATE TABLE IF NOT EXISTS inventory_transfer_receipts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      transfer_id INTEGER NOT NULL UNIQUE
+        REFERENCES inventory_transfers(id) ON DELETE CASCADE,
+      receipt_date TEXT NOT NULL,
+      received_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      approval_status TEXT NOT NULL DEFAULT 'PENDING'
+        CHECK (approval_status IN ('PENDING', 'APPROVED')),
+      reviewed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
     CREATE INDEX IF NOT EXISTS idx_customers_name ON customers(name);
@@ -232,6 +247,18 @@ const createDatabase = ({ adminPass, adminUser, databasePath }) => {
     'inventory_documents',
     'warehouse_id',
     'INTEGER REFERENCES warehouses(id) ON DELETE RESTRICT',
+  );
+  ensureColumn(
+    db,
+    'inventory_transfers',
+    'approval_status',
+    "TEXT NOT NULL DEFAULT 'APPROVED' CHECK (approval_status IN ('PENDING', 'APPROVED'))",
+  );
+  ensureColumn(
+    db,
+    'inventory_transfers',
+    'reviewed_by',
+    'INTEGER REFERENCES users(id) ON DELETE SET NULL',
   );
   const warehouseCount = db
     .prepare('SELECT COUNT(*) AS count FROM warehouses')
