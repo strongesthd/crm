@@ -79,9 +79,15 @@ jobs:
             set -Eeuo pipefail
             trap 'status=$?; echo "Deploy failed at line $LINENO (exit $status)." >&2; exit "$status"' ERR
 
-            APP_DIR=/home/app/crm
+            if [ -z "${HOME:-}" ]; then
+              echo 'SSH session did not provide the deploy user home directory.'
+              exit 1
+            fi
+            APP_DIR="${HOME%/}/crm"
             UPLOAD_DIR=/tmp/crm-upload-${{ github.run_id }}
             PACKAGE="$UPLOAD_DIR/crm-deploy.tgz"
+            export APP_UID="$(id -u)"
+            export APP_GID="$(id -g)"
             echo 'Checking uploaded package...'
             if [ ! -f "$PACKAGE" ]; then
               PACKAGE="$UPLOAD_DIR/crm-deploy.tgz/crm-deploy.tgz"
@@ -145,14 +151,22 @@ jobs:
             mkdir -p "$APP_DIR/data"
             chmod 700 "$APP_DIR"
             chmod 600 "$APP_DIR/.env"
-            chown -R 1000:1000 "$APP_DIR/data"
+            for path in \
+              "$APP_DIR/data" \
+              "$APP_DIR/data/database.sqlite" \
+              "$APP_DIR/data/database.sqlite-wal" \
+              "$APP_DIR/data/database.sqlite-shm"; do
+              if [ -e "$path" ] && [ ! -w "$path" ]; then
+                echo "Deploy user cannot write $path. Fix its ownership once with: sudo chown -R $(id -u):$(id -g) '$APP_DIR/data'"
+                exit 1
+              fi
+            done
 
             echo 'Replacing Twenty source with the new app...'
             find "$APP_DIR" -mindepth 1 -maxdepth 1 \
               ! -name '.env' ! -name '.git' ! -name 'data' \
               -exec rm -rf {} +
             tar -xzf "$PACKAGE" -C "$APP_DIR" --no-same-owner
-            chown -R 1000:1000 "$APP_DIR/data"
 
             echo 'Building and starting the app...'
             cd "$APP_DIR"

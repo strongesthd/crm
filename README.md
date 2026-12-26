@@ -68,9 +68,10 @@ giá bán, nhưng không xem giá vốn hoặc lãi gộp.
 
 ## Deploy VPS
 
-Workflow GitHub Actions deploy mỗi khi push lên `main`. Dùng chung thư mục repo
-hiện tại trên VPS: `/home/app/crm`. Trước lần deploy đầu, tạo hoặc cập nhật
-`/home/app/crm/.env`, giữ nguyên các cấu hình cần thiết khác và đảm bảo có:
+Workflow GitHub Actions deploy mỗi khi push lên `main`. Ứng dụng được đặt trong
+thư mục `crm` dưới home của tài khoản SSH deploy (với tài khoản `app` là
+`/home/app/crm`). Trước lần deploy đầu, tạo hoặc cập nhật `.env` tại thư mục đó,
+giữ nguyên các cấu hình cần thiết khác và đảm bảo có:
 
 ```env
 ADMIN_USER=ten_dang_nhap_admin
@@ -79,18 +80,24 @@ SESSION_SECRET=secret_ngau_nhien_toi_thieu_32_ky_tu
 ```
 
 Giữ `.env` chỉ cho tài khoản deploy đọc (`chmod 600`). Không commit hoặc gửi
-file này. Trong GitHub, tạo các Actions secrets `VPS_HOST`, `VPS_USER`,
-`VPS_SSH_KEY`, `VPS_SSH_PORT` trong environment `deploy`.
+file này. Trong GitHub, tạo/cập nhật các Actions secrets `VPS_HOST`, `VPS_USER`,
+`VPS_SSH_KEY`, `VPS_SSH_PORT` trong environment `deploy` theo VPS hiện tại. Ví
+dụ khi chuyển VPS: host là IP VPS mới, user là `app`, port là `22`; SSH key phải
+là private key tương ứng với public key đã cài cho user `app` trên VPS mới.
+Workflow không lưu cứng host, user hay port trong mã nguồn.
 
 Deploy dừng stack Twenty cũ nếu cấu hình Compose cũ còn tồn tại, sau đó thay
-source trong `/home/app/crm`. Workflow giữ lại `.env`, `.git` và `data/`; không
-xóa volume Docker. Nếu bản triển khai trước có
-`/home/app/crm/internal-crm-finance/.env`, workflow chép các biến CRM còn thiếu
+source trong thư mục ứng dụng. Workflow giữ lại `.env`, `.git` và `data/`; không
+xóa volume Docker. Container chạy bằng UID/GID của tài khoản SSH deploy để có
+quyền dùng thư mục dữ liệu mà không cần `chown` từ tài khoản không phải root.
+Nếu file dữ liệu cũ không cho tài khoản đó ghi, workflow dừng và in hướng dẫn
+sửa quyền một lần bằng `sudo chown`. Nếu bản triển khai trước có
+`internal-crm-finance/.env` trong thư mục ứng dụng, workflow chép các biến CRM còn thiếu
 `ADMIN_PASS` và `SESSION_SECRET` từ file đó vào `.env` gốc trước khi dọn thư
 mục app cũ. Nếu thiếu, workflow dùng username `admin` và tạo mật khẩu cùng
 `SESSION_SECRET` ngẫu nhiên trong `.env` (không ghi các giá trị này ra log).
 Nếu mật khẩu được tạo tự động, lấy nó qua SSH bằng
-`grep '^ADMIN_PASS=' /home/app/crm/.env` và giữ riêng tư. App lắng nghe tại
+`grep '^ADMIN_PASS=' "$HOME/crm/.env"` và giữ riêng tư. App lắng nghe tại
 `127.0.0.1:3002`, khớp Nginx
 `crm.novatechhp.vn` với `proxy_pass http://127.0.0.1:3002`. Nginx HTTPS cần gửi
 `X-Forwarded-Proto https`; cấu hình này cho phép session cookie bảo mật hoạt
